@@ -16,6 +16,9 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val channelName = "org.buetow.quicklog/share"
@@ -37,6 +40,13 @@ class MainActivity : FlutterActivity() {
     // One dialog at a time; the Dart side awaits the stored result.
     private var pendingSettingsResult: MethodChannel.Result? = null
     private var pendingExportContent: String? = null
+    // Reading or writing the picked document goes through the provider, which
+    // may hit the network, so it runs here; replies hop back to the UI thread,
+    // where Flutter requires MethodChannel results. One thread keeps an
+    // export and an import from ever overlapping.
+    private val settingsIo: ExecutorService =
+        Executors.newSingleThreadExecutor { Thread(it, "quicklog-settings-io") }
+    private val mainThread = Executor { runOnUiThread(it) }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -171,47 +181,55 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == requestNoteTree) {
-            val result = pendingTreeResult ?: return
-            pendingTreeResult = null
-            val uri = data?.data
-            if (resultCode != Activity.RESULT_OK || uri == null) {
-                result.success(null)
-                return
-            }
-            try {
-                val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                if (flags != (Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
-                    throw SecurityException("The selected folder needs read and write access.")
-                }
-                val alreadyGranted = contentResolver.persistedUriPermissions.any {
-                    it.uri == uri && it.isReadPermission && it.isWritePermission
-                }
-                contentResolver.takePersistableUriPermission(uri, flags)
-                try {
-                    val treeDocument = DocumentsContract.buildDocumentUriUsingTree(
-                        uri, DocumentsContract.getTreeDocumentId(uri))
-                    result.success(mapOf("uri" to uri.toString(), "name" to displayName(treeDocument)))
-                } catch (e: Exception) {
-                    if (!alreadyGranted) contentResolver.releasePersistableUriPermission(uri, flags)
-                    throw e
-                }
-            } catch (e: Exception) {
-                result.error("access_denied", e.message ?: e.toString(), null)
-            }
+        when (requestCode) {
+            requestNoteTree -> onNoteTreePicked(resultCode, data)
+            requestExportSettings, requestImportSettings ->
+                onSettingsDialogResult(requestCode, resultCode, data)
+        }
+    }
+
+    private fun onNoteTreePicked(resultCode: Int, data: Intent?) {
+        val result = pendingTreeResult ?: return
+        pendingTreeResult = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            result.success(null)
             return
         }
-        if (requestCode != requestExportSettings && requestCode != requestImportSettings) return
+        try {
+            val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            if (flags != (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                throw SecurityException("The selected folder needs read and write access.")
+            }
+            val alreadyGranted = contentResolver.persistedUriPermissions.any {
+                it.uri == uri && it.isReadPermission && it.isWritePermission
+            }
+            contentResolver.takePersistableUriPermission(uri, flags)
+            try {
+                val treeDocument = DocumentsContract.buildDocumentUriUsingTree(
+                    uri, DocumentsContract.getTreeDocumentId(uri))
+                result.success(mapOf("uri" to uri.toString(), "name" to displayName(treeDocument)))
+            } catch (e: Exception) {
+                if (!alreadyGranted) contentResolver.releasePersistableUriPermission(uri, flags)
+                throw e
+            }
+        } catch (e: Exception) {
+            result.error("access_denied", e.message ?: e.toString(), null)
+        }
+    }
+
+    private fun onSettingsDialogResult(requestCode: Int, resultCode: Int, data: Intent?) {
         // No pending result means Android killed the process while the file
         // dialog was open: the Dart call that asked for it, and the export
         // text, died with it. Nothing is restored (the user just taps Export
         // again), but an export would otherwise leave the empty document the
-        // dialog created behind, so remove it.
+        // dialog created behind, so remove it (off the UI thread, like all
+        // provider calls here).
         val result = pendingSettingsResult ?: run {
             if (requestCode == requestExportSettings && resultCode == Activity.RESULT_OK) {
-                data?.data?.let { deleteQuietly(it) }
+                data?.data?.let { uri -> settingsIo.execute { deleteQuietly(uri) } }
             }
             return
         }
@@ -223,19 +241,30 @@ class MainActivity : FlutterActivity() {
             result.success(null)
             return
         }
-        try {
+        // The provider may download or upload over the network here (Drive
+        // does on open), which would freeze the UI and risk an ANR on the
+        // main thread. The Dart side keeps its buttons disabled until the
+        // result arrives, so no second dialog can start meanwhile.
+        runOffMainThread(settingsIo, mainThread, work = {
             if (requestCode == requestExportSettings) {
                 writeDocument(uri, content ?: "")
-                result.success(displayName(uri))
+                displayName(uri)
             } else {
-                val input = contentResolver.openInputStream(uri)
-                    ?: throw IOException("Cannot open the selected file.")
-                val text = input.use { it.readBytes().toString(Charsets.UTF_8) }
-                result.success(text)
+                readDocument(uri)
             }
-        } catch (e: Exception) {
-            result.error("io", e.message ?: e.toString(), null)
+        }) { outcome ->
+            outcome.fold(
+                onSuccess = { result.success(it) },
+                onFailure = { e -> result.error("io", e.message ?: e.toString(), null) },
+            )
         }
+    }
+
+    override fun onDestroy() {
+        // Lets an in-flight read or write finish (its reply to a detached
+        // engine is dropped) but stops this instance's thread afterwards.
+        settingsIo.shutdown()
+        super.onDestroy()
     }
 
     private fun deleteQuietly(uri: Uri) {
@@ -247,6 +276,15 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // Capped (MAX_SETTINGS_IMPORT_BYTES) so picking a huge document fails
+    // with a message instead of an OutOfMemoryError. Runs on settingsIo.
+    private fun readDocument(uri: Uri): String {
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IOException("Cannot open the selected file.")
+        return input.use { readSettingsCapped(it) }
+    }
+
+    // Runs on settingsIo.
     private fun writeDocument(uri: Uri, content: String) {
         val bytes = content.toByteArray(Charsets.UTF_8)
         // "wt" truncates; a few providers reject it, and a just-created
