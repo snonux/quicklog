@@ -1,0 +1,5 @@
+* In Local + S3 mode, notes saved while S3 is unreachable now upload by themselves once it is back.
+* A busy S3 sync no longer shows "S3 unavailable" after a save.
+* Save and Import refuse S3 modes without an access key and secret; pasted keys are trimmed.
+* Scoped folders no longer get stuck after a failed cleanup or leave empty pending files.
+* Settings import and export no longer freeze the screen.
