@@ -33,6 +33,11 @@ class SafNoteWorkflowTest {
         // Backup cleanup failures: the provider refuses (false) or throws.
         var refuseBackupDelete = false
         var throwOnBackupDelete = false
+        // Staging failures: the provider creates a document it cannot rename,
+        // or one under a different display name than requested.
+        var createUnrenameable = false
+        var createAlteredName = false
+        var throwOnStageDelete = false
 
         fun add(name: String, text: String, renameable: Boolean = true): SafDocument {
             val id = (++nextId).toString()
@@ -50,7 +55,8 @@ class SafNoteWorkflowTest {
             return records.map { (id, value) -> SafDocument(id, value.name, value.renameable) }
         }
 
-        override fun create(name: String): SafDocument = add(name, "")
+        override fun create(name: String): SafDocument =
+            add(if (createAlteredName) "$name (1)" else name, "", renameable = !createUnrenameable)
 
         override fun read(document: SafDocument): String =
             records[document.id]?.takeIf { it.name == document.name }?.text
@@ -97,6 +103,9 @@ class SafNoteWorkflowTest {
             if (document.name.startsWith(".quicklog-backup-")) {
                 if (throwOnBackupDelete) throw IOException("provider IPC failed")
                 if (refuseBackupDelete) return false
+            }
+            if (throwOnStageDelete && document.name.startsWith(".quicklog-pending-")) {
+                throw IOException("provider IPC failed")
             }
             return records.remove(document.id) != null
         }
@@ -454,5 +463,46 @@ class SafNoteWorkflowTest {
         val provider = FakeGateway().apply { failAfterMove = true }
         expectIo { SafNoteWorkflow(provider).create(note, "original") }
         assertEquals("original", provider.textAt(note))
+    }
+
+    /**
+     * A provider that cannot publish the staged document must not leave an
+     * empty `.quicklog-pending-*` file behind on every save attempt.
+     */
+    @Test
+    fun unpublishableStageIsDeletedForCreateAndUpdate() {
+        for (altered in listOf(false, true)) {
+            val created = FakeGateway().apply {
+                createUnrenameable = !altered
+                createAlteredName = altered
+            }
+            expectIo { SafNoteWorkflow(created).create(note, "whole note") }
+            assertTrue(created.list().isEmpty())
+
+            val updated = FakeGateway().apply {
+                createUnrenameable = !altered
+                createAlteredName = altered
+            }
+            updated.add(note, "original")
+            expectIo { SafNoteWorkflow(updated).update(note, "replacement") }
+            assertEquals(listOf(note), updated.list().map { it.name })
+            assertEquals("original", updated.textAt(note))
+        }
+    }
+
+    /** Cleanup is best effort: a failing delete must not mask the real error. */
+    @Test
+    fun failedStageCleanupStillReportsThePublishError() {
+        val provider = FakeGateway().apply {
+            createUnrenameable = true
+            throwOnStageDelete = true
+        }
+        try {
+            SafNoteWorkflow(provider).create(note, "whole note")
+            fail("Expected IOException")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("cannot publish staged note"))
+            assertEquals(1, e.suppressed.size)
+        }
     }
 }

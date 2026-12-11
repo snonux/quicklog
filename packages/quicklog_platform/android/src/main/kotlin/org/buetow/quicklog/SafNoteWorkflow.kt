@@ -166,8 +166,12 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
     private fun stage(name: String, text: String): SafDocument {
         val stageName = ".quicklog-pending-${UUID.randomUUID()}-$name"
         val document = gateway.create(stageName)
-        if (document.name != stageName) throw IOException("Provider changed staging filename; check $stageName.")
-        if (!document.canRename) throw IOException("Provider cannot publish staged note; check $stageName.")
+        if (document.name != stageName) {
+            throw discardStage(document, IOException("Provider changed staging filename to ${document.name}."))
+        }
+        if (!document.canRename) {
+            throw discardStage(document, IOException("Provider cannot publish staged note $stageName."))
+        }
         try {
             gateway.write(document, text)
             if (gateway.read(document) != text) throw IOException("Provider did not save the full note.")
@@ -177,6 +181,25 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
             throw IOException("Note write failed; staged data may remain as $stageName.", e)
         }
         return document
+    }
+
+    /**
+     * Removes a staged document that can never be published and returns
+     * [error] for the caller to throw. The document was created a moment ago
+     * and holds no note bytes yet, so deleting it loses nothing; leaving it
+     * would add an empty `.quicklog-pending-*` file on every save attempt
+     * (share auto-log retries on each resume). Cleanup is best effort: a
+     * refused or failed delete is attached to [error], never thrown instead.
+     */
+    private fun discardStage(document: SafDocument, error: IOException): IOException {
+        try {
+            if (!gateway.delete(document)) {
+                error.addSuppressed(IOException("Provider kept unpublishable ${document.name}."))
+            }
+        } catch (e: Exception) {
+            error.addSuppressed(e)
+        }
+        return error
     }
 
     fun create(name: String, text: String) {
