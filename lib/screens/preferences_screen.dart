@@ -359,56 +359,89 @@ class _PreferencesScreenState extends State<PreferencesScreen>
       final text = await _files.open();
       if (text == null || !mounted) return;
       final backup = decodeSettingsBackup(text);
-      final exportedAt = backup.exportedAt;
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Import settings'),
-          content: Text(
-            'Replace the current settings with the ones in this file'
-            '${exportedAt == null ? '' : ' (exported ${exportedAt.toLocal()})'}?'
-            ' Unsaved changes on this screen are discarded.'
-            '${backup.settings.scopedFolderNeedsSelection == true ? ' The scoped folder grant cannot be imported; select that folder again after import.' : ''}',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Import'),
-            ),
-          ],
-        ),
-      );
-      if (confirmed != true || !mounted) return;
-      final oldFolder = await _prefs.scopedFolder();
-      await _backup.apply(backup.settings);
-      if (oldFolder != null && await _prefs.scopedFolder() == null) {
-        await _releaseTree(oldFolder.uri);
-      }
-      for (final uri in _unsavedTreeUris.toList()) {
-        _unsavedTreeUris.remove(uri);
-        await _releaseTree(uri);
-      }
-      _active.bindSessionProbe();
-      await _load();
+      if (!await _confirmImport(backup) || !mounted) return;
+      final scheduleError = await _applyImport(backup.settings);
       if (!mounted) return;
+      final folderNote = backup.settings.scopedFolderNeedsSelection == true
+          ? ' Select the scoped folder again in Preferences.'
+          : '';
+      final scheduleNote = scheduleError == null
+          ? ''
+          : ' The S3 retry schedule could not be updated; press Save to retry.';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            backup.settings.scopedFolderNeedsSelection == true
-                ? 'Settings imported. Select the scoped folder again in Preferences.'
-                : 'Settings imported.',
-          ),
-        ),
+        SnackBar(content: Text('Settings imported.$folderNote$scheduleNote')),
       );
     } catch (e) {
       await _showFailure('Import failed', e);
     } finally {
       if (mounted) setState(() => _transferring = false);
     }
+  }
+
+  /// Applies [settings] and brings the form back in line with storage.
+  ///
+  /// Once apply may have written anything the form is reloaded, even if a
+  /// later step threw: a form showing pre-import values would let Save write
+  /// them back over the import. Only [SettingsImportException] (raised by
+  /// validation before any write) skips the reload, so a refused file keeps
+  /// the user's unsaved edits. Returns apply's retry schedule error, if any.
+  Future<Object?> _applyImport(QuicklogSettings settings) async {
+    final oldFolder = await _prefs.scopedFolder();
+    var resync = true;
+    try {
+      final scheduleError = await _backup.apply(settings);
+      // The snackbar tells the user; the platform error is only for logcat.
+      if (scheduleError != null) {
+        debugPrint('S3 retry schedule refresh after import: $scheduleError');
+      }
+      return scheduleError;
+    } on SettingsImportException {
+      resync = false;
+      rethrow;
+    } finally {
+      if (resync) await _resyncAfterImport(oldFolder?.uri);
+    }
+  }
+
+  /// Releases tree grants the import made obsolete, rebinds the storage probe
+  /// and reloads the form from preferences.
+  Future<void> _resyncAfterImport(String? oldFolderUri) async {
+    if (oldFolderUri != null && await _prefs.scopedFolder() == null) {
+      await _releaseTree(oldFolderUri);
+    }
+    for (final uri in _unsavedTreeUris.toList()) {
+      _unsavedTreeUris.remove(uri);
+      await _releaseTree(uri);
+    }
+    _active.bindSessionProbe();
+    await _load();
+  }
+
+  Future<bool> _confirmImport(SettingsBackup backup) async {
+    final exportedAt = backup.exportedAt;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Import settings'),
+        content: Text(
+          'Replace the current settings with the ones in this file'
+          '${exportedAt == null ? '' : ' (exported ${exportedAt.toLocal()})'}?'
+          ' Unsaved changes on this screen are discarded.'
+          '${backup.settings.scopedFolderNeedsSelection == true ? ' The scoped folder grant cannot be imported; select that folder again after import.' : ''}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
   }
 
   Future<void> _showFailure(String title, Object error) async {

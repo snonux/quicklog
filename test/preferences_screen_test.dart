@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:quicklog/screens/preferences_screen.dart';
 import 'package:quicklog/services/preferences.dart';
+import 'package:quicklog/services/s3_retry_scheduler.dart';
 import 'package:quicklog/services/s3_session_controller.dart';
 import 'package:quicklog/services/scoped_folder_service.dart';
 import 'package:quicklog/services/settings_backup.dart';
@@ -353,7 +354,83 @@ void main() {
       await pumpWithIo(tester);
       expect(session.preferredMode, StorageMode.local);
     });
+
+    // The scheduler refresh runs after every imported field is written. A
+    // WorkManager error there used to surface as 'Import failed' while the
+    // form kept the old values, so Save would write them back over the import.
+    testWidgets('a retry scheduler error does not fail a written import', (
+      tester,
+    ) async {
+      final scheduler = S3RetryScheduler(
+        retry: () async {},
+        jobs: _ThrowingJobs(),
+        android: true,
+      );
+      S3RetryScheduler.current = scheduler;
+      addTearDown(scheduler.dispose);
+      await pumpWithFiles(tester);
+      files.toOpen = encodeSettingsBackup(
+        // S3 mode so the endpoint field is on screen to check.
+        const QuicklogSettings(
+          storageMode: StorageMode.s3,
+          s3Endpoint: 'https://imported.example',
+          s3Region: 'garage',
+          s3Bucket: 'notes',
+          s3AccessKeyId: 'key',
+          s3SecretAccessKey: 'secret',
+        ),
+        exportedAt: DateTime.utc(2026),
+      );
+      await tapButton(tester, 'Import settings');
+      await tester.tap(find.widgetWithText(FilledButton, 'Import'));
+      await pumpWithIo(tester);
+      expect(find.text('Import failed'), findsNothing);
+      expect(
+        find.textContaining('retry schedule could not be updated'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(TextField, 'https://imported.example'),
+        findsOneWidget,
+      );
+    });
+
+    // Negative: a refused file (validated before any write) still reports
+    // 'Import failed' and leaves the stored endpoint untouched.
+    testWidgets('an invalid S3 import still fails and writes nothing', (
+      tester,
+    ) async {
+      await pumpWithFiles(tester);
+      files.toOpen = encodeSettingsBackup(
+        const QuicklogSettings(
+          storageMode: StorageMode.s3,
+          s3Endpoint: 'not a url',
+        ),
+        exportedAt: DateTime.utc(2026),
+      );
+      await tapButton(tester, 'Import settings');
+      await tester.tap(find.widgetWithText(FilledButton, 'Import'));
+      await pumpWithIo(tester);
+      expect(find.text('Import failed'), findsOneWidget);
+      expect(find.textContaining('Invalid S3 settings'), findsOneWidget);
+      expect(session.preferredMode, StorageMode.local);
+    });
   });
+}
+
+/// A job queue whose WorkManager calls fail, like a platform channel error.
+class _ThrowingJobs implements S3RetryJobQueue {
+  @override
+  Future<void> cancel() async =>
+      throw PlatformException(code: 'workmanager', message: 'cancel failed');
+
+  @override
+  Future<void> enqueue({
+    required String identity,
+    required DateTime due,
+    required Duration delay,
+  }) async =>
+      throw PlatformException(code: 'workmanager', message: 'enqueue failed');
 }
 
 class _FakeSettingsFiles implements SettingsFileGateway {

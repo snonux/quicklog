@@ -312,7 +312,13 @@ class SettingsBackupService {
   /// Like Save, refuses S3 settings no client can be built from (e.g. an
   /// invalid endpoint) when the resulting storage mode uses S3: throws
   /// [SettingsImportException] before anything is written.
-  Future<void> apply(QuicklogSettings settings) async {
+  ///
+  /// Rescheduling the S3 retry job is a best-effort last step: by then every
+  /// setting is written, so a WorkManager error there must not read as a
+  /// failed import (the caller would keep showing, and later save, the old
+  /// values). That error is returned instead of thrown; null means the
+  /// schedule is current. Saving in Preferences refreshes it again.
+  Future<Object?> apply(QuicklogSettings settings) async {
     // Validate programmatically constructed settings before writing any field.
     final retrySchedule = settings.s3RetryTimes == null
         ? null
@@ -361,11 +367,18 @@ class SettingsBackupService {
 
     final importedMode = settings.storageMode;
     if (importedMode != null) await _session.setPreferredMode(importedMode);
-    await S3RetryScheduler.current?.refresh(replace: true);
+    try {
+      await S3RetryScheduler.current?.refresh(replace: true);
+      return null;
+    } catch (e) {
+      return e;
+    }
   }
 
   /// Validates [text] and applies it. Nothing is written when validation
-  /// fails, so a bad file never leaves settings half-imported.
+  /// fails, so a bad file never leaves settings half-imported. A retry
+  /// schedule refresh error after a complete write is ignored here; see
+  /// [apply] for callers that want to report it.
   Future<SettingsBackup> importJson(String text) async {
     final backup = decodeSettingsBackup(text);
     await apply(backup.settings);
