@@ -812,6 +812,12 @@ class ActiveNoteStore {
   /// rethrown, unless a dual-write local copy already landed (then
   /// [NoteCreateOutcome.savedLocalOnly]).
   ///
+  /// In [StorageMode.both], every create whose local copy landed but S3 did
+  /// not (busy lane, degrade window, no credentials, invalid settings,
+  /// transport failure) queues the upload, so [replayDualWriteRepairs] puts
+  /// the note in the bucket on recovery. The one exception is an
+  /// [ArgumentError] from S3: the same request would fail again on replay.
+  ///
   /// The same-second overwrite rule of [LocalNoteStore.create] applies in
   /// every mode (the id only has second granularity). If both backends fail,
   /// the local error is rethrown with its original stack trace — the note is
@@ -859,7 +865,19 @@ class ActiveNoteStore {
         );
         return (entry: busy.entry, outcome: NoteCreateOutcome.savedLocalOnly);
       }
-      return _createLocal(local, text, stamp, NoteCreateOutcome.savedLocalOnly);
+      final kept = await _createLocal(
+        local,
+        text,
+        stamp,
+        NoteCreateOutcome.savedLocalOnly,
+      );
+      if (_session.preferredMode == StorageMode.both) {
+        // Dual write skipped S3 (degrade window or no credentials): queue
+        // the upload so recovery puts the note in the bucket too. S3-only
+        // mode needs no queue; replayS3OnlyLocalNotes moves every local note.
+        await _repairs.enqueueUpload(kept.entry.id, folderKey: folderKey);
+      }
+      return kept;
     }
     return _session.preferredMode == StorageMode.both
         ? _createDual(local, config, text, stamp, folderKey)
@@ -1036,9 +1054,16 @@ class ActiveNoteStore {
       }
       rethrow;
     } catch (e) {
-      // Keep the local copy; if that failed too, the note is nowhere and
-      // the local error surfaces.
-      return _fallbackLocal(e, () async => localAttempt.entryOrRethrow());
+      // Keep the local copy and queue its upload, as the busy branch does,
+      // so the recovery replay puts it in the bucket (an outage, invalid
+      // settings fixed later, or a lost PUT response — re-putting the same
+      // text is harmless). If the local write failed too, the note is
+      // nowhere: the local error surfaces and nothing is queued.
+      return _fallbackLocal(e, () async {
+        final entry = localAttempt.entryOrRethrow();
+        await _repairs.enqueueUpload(entry.id, folderKey: folderKey);
+        return entry;
+      });
     }
   }
 

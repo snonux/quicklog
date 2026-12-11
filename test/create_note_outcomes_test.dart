@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,8 @@ void main() {
   late S3SessionController session;
   late MemoryS3ObjectClient fakeS3;
   late int factoryCalls;
+  // While true, a leaseBusy store's lease reports the S3 lane as held.
+  late bool laneHeld;
   // What the S3 client factory throws instead of returning [fakeS3].
   Object? factoryError;
 
@@ -61,8 +64,15 @@ void main() {
         if (error != null) throw error;
         return fakeS3;
       },
-      operationLeaseFactory: leaseBusy ? _BusyLease.new : null,
+      operationLeaseFactory: leaseBusy
+          ? () => _BusyLease(() => laneHeld)
+          : null,
     );
+  }
+
+  String? remoteText() {
+    final bytes = fakeS3.objects[id];
+    return bytes == null ? null : utf8.decode(bytes);
   }
 
   String? localText() {
@@ -75,6 +85,7 @@ void main() {
     fakeS3 = MemoryS3ObjectClient();
     factoryCalls = 0;
     factoryError = null;
+    laneHeld = true;
   });
 
   tearDown(() async {
@@ -302,13 +313,101 @@ void main() {
     expect(fakeS3.objects.keys, [id]);
     expect(session.isDegraded, isFalse);
   });
+
+  // Local + S3 promises every note lands in the bucket too. A create that
+  // kept only its local copy must queue the upload on every path, so the
+  // recovery replay (retryS3 -> onRecovered) catches it up unprompted.
+  group('both mode: a create that missed S3 is queued for upload', () {
+    test('S3 outage: the next successful retry uploads it', () async {
+      final active = await storeFor(StorageMode.both);
+      fakeS3.alwaysFail = Exception('network down');
+
+      final result = await active.createNote('outage', now: now);
+      expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(fakeS3.objects, isEmpty);
+
+      fakeS3.alwaysFail = null;
+      expect(await session.retryS3(), S3RetryResult.reachable);
+
+      expect(remoteText(), 'outage');
+    });
+
+    test('inside the degrade window: the next successful retry uploads '
+        'it', () async {
+      final active = await storeFor(StorageMode.both);
+      await session.markS3Failed();
+
+      final result = await active.createNote('degraded', now: now);
+      expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(fakeS3.calls, 0);
+
+      expect(await session.retryS3(), S3RetryResult.reachable);
+
+      expect(remoteText(), 'degraded');
+    });
+
+    test('without credentials: uploaded once credentials are saved and '
+        'S3 is retried', () async {
+      final active = await storeFor(StorageMode.both, credentials: false);
+
+      final result = await active.createNote('no creds', now: now);
+      expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('S3AccessKeyId', 'AKIA_TEST');
+      await prefs.setString('S3SecretAccessKey', 'secret_test');
+      expect(await session.retryS3(), S3RetryResult.reachable);
+
+      expect(remoteText(), 'no creds');
+    });
+
+    test('S3 lane busy: the replay uploads it', () async {
+      final active = await storeFor(StorageMode.both, leaseBusy: true);
+
+      final result = await active.createNote('busy', now: now);
+      expect(result.outcome, NoteCreateOutcome.savedLocalQueued);
+      expect(fakeS3.objects, isEmpty);
+
+      // Once the other engine lets go, the replay finds the queued upload.
+      laneHeld = false;
+      await active.replayDualWriteRepairs();
+
+      expect(remoteText(), 'busy');
+    });
+
+    test('a create that reached S3 queues nothing', () async {
+      final active = await storeFor(StorageMode.both);
+
+      await active.createNote('both', now: now);
+      fakeS3.objects.remove(id);
+      await active.replayDualWriteRepairs();
+
+      expect(fakeS3.objects, isEmpty);
+    });
+
+    test('a failing local write queues nothing', () async {
+      final active = await storeFor(StorageMode.both, blockLocal: true);
+      fakeS3.alwaysFail = Exception('network down');
+
+      await expectLater(
+        active.createNote('lost', now: now),
+        throwsA(isA<FileSystemException>()),
+      );
+      fakeS3.alwaysFail = null;
+      await session.retryS3();
+
+      expect(fakeS3.objects, isEmpty);
+    });
+  });
 }
 
-/// A lease another Flutter engine always holds: [acquire] never succeeds, so
-/// every S3 operation throws [S3OperationBusy].
+/// A lease another Flutter engine holds while [held] returns true: [acquire]
+/// fails then, so every S3 operation throws [S3OperationBusy].
 class _BusyLease extends S3OperationLease {
-  _BusyLease() : super(android: false);
+  _BusyLease(this.held) : super(android: false);
+
+  final bool Function() held;
 
   @override
-  Future<bool> acquire() async => false;
+  Future<bool> acquire() async => held() ? false : super.acquire();
 }

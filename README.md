@@ -231,10 +231,11 @@ the app to remain open.
 **Local + S3** (dual write) writes every note to the local directory *and*
 the bucket under the same `ql-*.md` name. If S3 is unavailable the note is
 still saved locally (and you are told), and S3 is skipped for an hour like
-above; editing and deleting an entry keeps both copies in sync. Notes left
-local-only (e.g. by an outage) get **Copy to S3** in the entry browser, which
-uploads them and keeps the local file; only **S3 only** mode offers **Move to
-S3**, which deletes the local file after a successful upload.
+above; its upload is queued and runs once S3 is reachable again. Editing and
+deleting an entry keeps both copies in sync. Notes still left local-only (e.g.
+older ones, or saved in another mode) get **Copy to S3** in the entry browser,
+which uploads them and keeps the local file; only **S3 only** mode offers
+**Move to S3**, which deletes the local file after a successful upload.
 
 Default mode remains **Local only**. There is no analytics. Automatic outage
 recovery runs while the app is open; closed-app scheduled retries are optional.
