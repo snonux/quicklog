@@ -30,6 +30,9 @@ class SafNoteWorkflowTest {
         var failBeforeMove = false
         var corruptFailedMove = false
         var duplicateFailedMove = false
+        // Backup cleanup failures: the provider refuses (false) or throws.
+        var refuseBackupDelete = false
+        var throwOnBackupDelete = false
 
         fun add(name: String, text: String, renameable: Boolean = true): SafDocument {
             val id = (++nextId).toString()
@@ -90,7 +93,13 @@ class SafNoteWorkflowTest {
             return SafDocument(returnedId, record.name, record.renameable)
         }
 
-        override fun delete(document: SafDocument): Boolean = records.remove(document.id) != null
+        override fun delete(document: SafDocument): Boolean {
+            if (document.name.startsWith(".quicklog-backup-")) {
+                if (throwOnBackupDelete) throw IOException("provider IPC failed")
+                if (refuseBackupDelete) return false
+            }
+            return records.remove(document.id) != null
+        }
 
         fun textAt(name: String): String? = records.values.firstOrNull { it.name == name }?.text
     }
@@ -204,15 +213,51 @@ class SafNoteWorkflowTest {
     }
 
     @Test
-    fun corruptPublishedUpdateKeepsOldBackupAndBlocksAmbiguousListing() {
+    fun corruptPublishedUpdateKeepsOldBackupWithoutWedgingTheFolder() {
         val provider = FakeGateway().apply { corruptPublished = true }
         provider.add(note, "original")
         expectIo { SafNoteWorkflow(provider).update(note, "replacement") }
         assertEquals("re", provider.textAt(note))
+        // The error names the backup; listing must neither delete it nor
+        // refuse to work while it sits next to the published note.
+        assertEquals(listOf(note), SafNoteWorkflow(provider).list())
         assertTrue(provider.records.values.any {
             it.name.startsWith(".quicklog-backup-") && it.text == "original"
         })
-        expectIo { SafNoteWorkflow(provider).list() }
+    }
+
+    /**
+     * Once the edited note is published and read back, the old backup is
+     * only clutter. A provider that refuses or throws while deleting it must
+     * neither report the edit as failed nor leave the folder unusable.
+     */
+    @Test
+    fun failedBackupCleanupAfterVerifiedPublishKeepsFolderUsable() {
+        val other = "ql-260508-090000.md"
+        for (throwing in listOf(false, true)) {
+            val provider = FakeGateway().apply {
+                refuseBackupDelete = !throwing
+                throwOnBackupDelete = throwing
+            }
+            provider.add(note, "original")
+            val workflow = SafNoteWorkflow(provider)
+            workflow.update(note, "new")
+            assertEquals("new", workflow.read(note))
+            // The leftover backup still holds the old bytes, untouched.
+            assertTrue(provider.records.values.any {
+                it.name.startsWith(".quicklog-backup-") && it.text == "original"
+            })
+            // Later operations, in this and a fresh workflow, keep working.
+            assertEquals(listOf(note), workflow.list())
+            workflow.create(other, "another note")
+            val fresh = SafNoteWorkflow(provider)
+            assertEquals(listOf(note, other), fresh.list())
+            fresh.update(note, "newer")
+            assertEquals("newer", fresh.read(note))
+            assertEquals("original", provider.records.values.first {
+                it.name.startsWith(".quicklog-backup-")
+            }.text)
+        }
     }
 
     @Test
@@ -247,9 +292,16 @@ class SafNoteWorkflowTest {
         provider.add(".quicklog-backup-1234abcd-$note", "original")
         assertEquals(listOf(note), SafNoteWorkflow(provider).list())
         assertEquals("original", provider.textAt(note))
+        // A second backup next to the restored note is left alone.
         provider.add(".quicklog-backup-abcd5678-$note", "older")
-        expectIo { SafNoteWorkflow(provider).list() }
+        assertEquals(listOf(note), SafNoteWorkflow(provider).list())
         assertEquals("original", provider.textAt(note))
+        // Without the note, two backups are ambiguous: refuse, restore none.
+        provider.records.values.removeIf { it.name == note }
+        provider.add(".quicklog-backup-1234abcd-$note", "original")
+        expectIo { SafNoteWorkflow(provider).list() }
+        assertEquals(null, provider.textAt(note))
+        assertEquals(2, provider.records.size)
     }
 
     @Test

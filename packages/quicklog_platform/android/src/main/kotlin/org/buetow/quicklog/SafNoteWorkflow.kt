@@ -95,7 +95,15 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
             backupPattern.matchEntire(doc.name)?.groupValues?.get(1)?.let { it to doc }
         }.groupBy({ it.first }, { it.second })
         for ((name, copies) in backups) {
-            if (docs.any { it.name == name } || copies.size != 1) {
+            // With the canonical note present there is nothing to restore: the
+            // backup is either the leftover of an edit whose cleanup failed, or
+            // old bytes kept after an edit that reported failure. Leave it in
+            // place (never delete it here, it may be the only good copy) and do
+            // not refuse operations, or one failed cleanup wedges the folder.
+            if (docs.any { it.name == name }) continue
+            if (copies.size != 1) {
+                // Several backups and no note: restoring any one could pick the
+                // wrong version, so a human has to decide.
                 val backupNames = copies.joinToString { it.name }
                 throw IOException("An interrupted edit left $backupNames for $name. Resolve it in the selected folder.")
             }
@@ -220,7 +228,6 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
         try {
             val published = renamed(staged, name)
             if (gateway.read(published) != text) throw IOException("Provider did not preserve the edited note.")
-            if (!gateway.delete(backup)) throw IOException("Provider could not remove the backup.")
         } catch (e: Exception) {
             // Do not overwrite a possibly published new note. If the canonical
             // name is absent, restore the backup; otherwise preserve both for
@@ -233,6 +240,21 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
             throw IOException("Update failed; original content is in $backupName or $name.", e)
         } finally {
             listedNotes = null
+        }
+        discardBackup(backup)
+    }
+
+    /**
+     * The edit is published and verified, so the backup is only clutter.
+     * Removing it is best effort: a provider that refuses or throws here
+     * must not turn a successful edit into a reported failure. A leftover
+     * backup next to its note is ignored by scan().
+     */
+    private fun discardBackup(backup: SafDocument) {
+        try {
+            gateway.delete(backup)
+        } catch (_: Exception) {
+            // Ignored on purpose; see above.
         }
     }
 
