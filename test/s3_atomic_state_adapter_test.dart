@@ -1,99 +1,33 @@
-import 'dart:convert';
-
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:quicklog/services/dual_write_s3_repair.dart';
 import 'package:quicklog/services/preferences.dart';
 import 'package:quicklog/services/s3_upload_receipts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_atomic_s3_state.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const channel = MethodChannel('ql-atomic-adapter-test');
   const first = 'ql-261001-090000.md';
   const second = 'ql-261001-090001.md';
-  late Map<String, dynamic> document;
-  late Map<String, Map<String, String>> receipts;
   late PreferencesService ui;
   late PreferencesService worker;
-  var revision = 0;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({'flutter.Directory': '/notes'});
-    document = {'folders': <String, dynamic>{}};
-    receipts = {};
-    revision = 0;
+    // Two services over one native store, like the UI and WorkManager
+    // engines. The fake is shared with the S3 suites' atomic runs.
     ui = PreferencesService(
-      atomicStateChannel: channel,
+      atomicStateChannel: atomicS3StateChannel,
       useAtomicS3State: true,
     );
     worker = PreferencesService(
-      atomicStateChannel: channel,
+      atomicStateChannel: atomicS3StateChannel,
       useAtomicS3State: true,
     );
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
-          final args = Map<String, dynamic>.from(call.arguments as Map);
-          if (call.method == 'repairRead') return jsonEncode(document);
-          if (call.method == 'receiptPrune') {
-            final scope = args['scope'] as String;
-            final ids = (args['localIds'] as List).cast<String>().toSet();
-            receipts[scope]?.removeWhere((id, _) => !ids.contains(id));
-            if (receipts[scope]?.isEmpty ?? false) receipts.remove(scope);
-            await (await SharedPreferences.getInstance()).setString(
-              'S3UploadReceipts',
-              jsonEncode(receipts),
-            );
-            return null;
-          }
-          if (call.method == 'receiptConfirm') {
-            (receipts[args['scope'] as String] ??= {})[args['id'] as String] =
-                args['digest'] as String;
-            await (await SharedPreferences.getInstance()).setString(
-              'S3UploadReceipts',
-              jsonEncode(receipts),
-            );
-            return null;
-          }
-          expect(call.method, 'repairMutate');
-          final folder =
-              (document['folders'] as Map).putIfAbsent(
-                    args['folder'],
-                    () => {
-                      'uploads': <String>[],
-                      'deletes': <String>[],
-                      'revisions': <String, String>{},
-                    },
-                  )
-                  as Map;
-          final id = args['id'] as String;
-          final revisions = folder['revisions'] as Map;
-          // This fake exercises Dart callers against a shared native-like
-          // state. The native algorithm has separate JVM tests.
-          final changed =
-              args['checkRevision'] != true ||
-              args['expectedRevision'] == revisions[id];
-          if (changed) {
-            (folder['uploads'] as List).remove(id);
-            (folder['deletes'] as List).remove(id);
-            switch (args['operation']) {
-              case 'upload':
-                (folder['uploads'] as List).add(id);
-                revisions[id] = '${++revision}';
-              case 'delete':
-                (folder['deletes'] as List).add(id);
-                revisions[id] = '${++revision}';
-              case 'clear':
-                revisions.remove(id);
-            }
-          }
-          return {'document': jsonEncode(document), 'changed': changed};
-        });
+    installFakeAtomicS3State();
   });
-  tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null);
-  });
+  tearDown(removeFakeAtomicS3State);
 
   test(
     'separate repair services merge and reject stale same-ID clears',

@@ -15,6 +15,7 @@ import 'package:quicklog/services/s3_config.dart';
 import 'package:quicklog/services/s3_object_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_atomic_s3_state.dart';
 import 'support/memory_s3_object_client.dart';
 
 class _SelectiveFailureClient extends MemoryS3ObjectClient {
@@ -105,6 +106,12 @@ class _SpyStore implements NoteStore {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  forEachS3StateBackend(_recoverySuite);
+}
+
+/// Declared once per repair-state backend by [forEachS3StateBackend];
+/// [atomic] is true for the Android store.
+void _recoverySuite(bool atomic) {
   late Directory directory;
   late LocalNoteStore local;
   late _SelectiveFailureClient remote;
@@ -120,7 +127,7 @@ void main() {
       'flutter.S3AccessKeyId': 'test',
       'flutter.S3SecretAccessKey': 'test',
     });
-    final prefs = PreferencesService();
+    final prefs = testPreferences();
     session = S3SessionController(preferences: prefs);
     await session.load();
     remote = _SelectiveFailureClient();
@@ -143,7 +150,7 @@ void main() {
 
   /// Rebuilds [active] over [spy], reached like an Android picker folder.
   Future<void> useSpiedFolder(_SpyStore spy) async {
-    final prefs = PreferencesService();
+    final prefs = testPreferences();
     await prefs.setScopedFolder('content://notes/tree/A', 'A');
     active = ActiveNoteStore(
       preferences: prefs,
@@ -155,7 +162,7 @@ void main() {
 
   test('startup finishes while recovery LIST is stalled', () async {
     await local.create('backlog', now: DateTime(2026, 9, 1));
-    final prefs = PreferencesService();
+    final prefs = testPreferences();
     await prefs.setDegradedUntil(
       DateTime.now().subtract(const Duration(minutes: 1)),
     );
@@ -550,7 +557,7 @@ void main() {
       await active.replayS3OnlyLocalNotes();
       expect(await local.read(latest.entry.id), 'latest durable');
       expect(utf8.decode(remote.objects[latest.entry.id]!), 'older');
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       expect(await prefs.dualWritePendingUploads(), contains(latest.entry.id));
       remote.failedKey = null;
       remote.afterPut = null;
@@ -564,6 +571,52 @@ void main() {
       expect(await prefs.dualWritePendingUploads(), isEmpty);
     },
   );
+
+  // Android only: the WorkManager engine reconciles a busy fallback while
+  // the UI engine re-queues the same note for a newer save. The clear must
+  // compare the revision it captured and leave the newer repair queued, or
+  // that save never reaches the bucket. SharedPreferences has no revisions.
+  if (atomic) {
+    test(
+      'busy fallback clear keeps a repair re-queued by another engine',
+      () async {
+        final stamp = DateTime(2026, 9, 1);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        var firstPut = true;
+        remote.beforePut = (_) async {
+          if (firstPut) {
+            firstPut = false;
+            entered.complete();
+            await release.future;
+          }
+        };
+        final older = active.createNote('older', now: stamp);
+        await entered.future;
+        final latest = await active.createNote('latest', now: stamp);
+        final id = latest.entry.id;
+        release.complete();
+        await older;
+        var requeued = false;
+        // Fires once the reconcile PUT lands, between the revision capture
+        // and the checked clear. Later PUTs fail, so the same pass cannot
+        // drain the re-queued repair and hide a clear that dropped it.
+        remote.afterPut = () async {
+          remote.afterPut = null;
+          requeued = true;
+          await DualWriteS3Repair(
+            preferences: testPreferences(),
+          ).enqueueUpload(id, folderKey: directory.path);
+          remote.failedKey = id;
+        };
+        await active.replayS3OnlyLocalNotes();
+        expect(requeued, isTrue);
+        expect(utf8.decode(remote.objects[id]!), 'latest');
+        expect(await testPreferences().dualWritePendingUploads(), [id]);
+        expect(await local.read(id), 'latest');
+      },
+    );
+  }
 
   test(
     'later browser delete wins over an earlier busy fallback repair',
@@ -593,7 +646,7 @@ void main() {
       await active.replayS3OnlyLocalNotes();
       expect(await local.list(), isEmpty);
       expect(remote.objects, isEmpty);
-      expect(await PreferencesService().dualWritePendingUploads(), isEmpty);
+      expect(await testPreferences().dualWritePendingUploads(), isEmpty);
     },
   );
 
@@ -601,8 +654,8 @@ void main() {
     'stalled persisted repair does not block a new durable fallback',
     () async {
       final existing = await local.create('pending', now: DateTime(2026, 9, 1));
-      final prefs = PreferencesService();
-      await prefs.setDualWritePendingFolders({
+      final prefs = testPreferences();
+      await seedRepairs(prefs, {
         directory.path: (uploads: [existing.id], deletes: <String>[]),
       });
       final entered = Completer<void>();
@@ -654,7 +707,7 @@ void main() {
       release.complete();
       expect((await older).outcome, NoteCreateOutcome.savedLocalOnly);
       expect(await local.read(id), 'latest acknowledged');
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       expect(await prefs.dualWritePendingUploads(), contains(id));
       remote.failedKey = null;
       final freshSession = S3SessionController(preferences: prefs);
@@ -776,7 +829,7 @@ void main() {
       expect(latest.outcome, NoteCreateOutcome.savedLocalOnly);
       expect(await local.read(idA), 'latest A during degrade');
       expect(
-        await PreferencesService().dualWritePendingUploads(),
+        await testPreferences().dualWritePendingUploads(),
         contains(idA),
       );
       remote.failedKey = null;
@@ -817,7 +870,7 @@ void main() {
         await older;
         await active.replayS3OnlyLocalNotes();
         expect(utf8.decode(remote.objects[id]!), 'initial remote');
-        final prefs = PreferencesService();
+        final prefs = testPreferences();
         expect(await prefs.dualWritePendingUploads(), contains(id));
         remote.failedKey = null;
         remote.afterPut = null;
@@ -845,8 +898,8 @@ void main() {
     () async {
       final stamp = DateTime(2026, 9, 1);
       final entry = await local.create('old queued local', now: stamp);
-      final prefs = PreferencesService();
-      await prefs.setDualWritePendingFolders({
+      final prefs = testPreferences();
+      await seedRepairs(prefs, {
         directory.path: (uploads: [entry.id], deletes: <String>[]),
       });
       final entered = Completer<void>();
@@ -909,7 +962,7 @@ void main() {
       await older;
       await active.replayS3OnlyLocalNotes();
       expect(utf8.decode(remote.objects[id]!), 'initial remote');
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final originalConfig = await prefs.s3Config();
       if (branch == 'degraded') {
         await session.markS3Failed();
@@ -953,7 +1006,7 @@ void main() {
           'ql-other-scope-',
         );
         addTearDown(() => otherFolder.delete(recursive: true));
-        final prefs = PreferencesService();
+        final prefs = testPreferences();
         const uriA = 'content://notes/tree/A';
         const uriB = 'content://notes/tree/B';
         if (scoped) {
@@ -1051,7 +1104,7 @@ void main() {
         'cold fallback',
         now: DateTime(2026, 9, 1),
       );
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       await prefs.setDegradedUntil(
         DateTime.now().subtract(const Duration(minutes: 1)),
       );
@@ -1361,7 +1414,7 @@ void main() {
     // one it started with.
     remote.afterPut = () async {
       remote.afterPut = null;
-      await PreferencesService().setS3Config(
+      await testPreferences().setS3Config(
         S3Config.fromRaw(
           bucket: 'corrected',
           accessKeyId: 'test',
@@ -1386,7 +1439,7 @@ void main() {
     'a busy save is not deleted after the bucket changed before its upload',
     () async {
       final corrected = _SelectiveFailureClient();
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       active = ActiveNoteStore(
         preferences: prefs,
         session: session,
@@ -1431,7 +1484,7 @@ void main() {
     final entry = await local.create('note', now: DateTime(2026, 9, 1));
     remote.afterPut = () async {
       remote.afterPut = null;
-      await PreferencesService().setDirectory(other.path);
+      await testPreferences().setDirectory(other.path);
     };
 
     await active.replayS3OnlyLocalNotes();
@@ -1446,19 +1499,19 @@ void main() {
       // The retry worker is a second engine: its session was loaded once and
       // still says S3 only after the open app has stored another mode.
       final workerSession = S3SessionController(
-        preferences: PreferencesService(),
+        preferences: testPreferences(),
       );
       await workerSession.load();
       addTearDown(workerSession.dispose);
       final worker = ActiveNoteStore(
-        preferences: PreferencesService(),
+        preferences: testPreferences(),
         session: workerSession,
         s3ClientFactory: (_) => remote,
       );
       final entry = await local.create('note', now: DateTime(2026, 9, 1));
       remote.afterPut = () async {
         remote.afterPut = null;
-        await PreferencesService().setStorageMode(StorageMode.both);
+        await testPreferences().setStorageMode(StorageMode.both);
       };
 
       await worker.replayS3OnlyLocalNotes();
@@ -1478,7 +1531,7 @@ void main() {
       remote.afterPut = null;
       spy.afterRead = (_) async {
         spy.afterRead = null;
-        await PreferencesService().setStorageMode(StorageMode.both);
+        await testPreferences().setStorageMode(StorageMode.both);
       };
     };
 
@@ -1546,7 +1599,7 @@ void main() {
     remote.afterPut = () async {
       remote.afterPut = null;
       await DualWriteS3Repair(
-        preferences: PreferencesService(),
+        preferences: testPreferences(),
       ).enqueueUpload(entry.id, folderKey: directory.path);
     };
 
@@ -1557,7 +1610,7 @@ void main() {
     await active.replayS3OnlyLocalNotes();
     expect(utf8.decode(remote.objects[entry.id]!), 'uploaded');
     expect(await local.list(), isEmpty);
-    expect(await PreferencesService().dualWritePendingUploads(), isEmpty);
+    expect(await testPreferences().dualWritePendingUploads(), isEmpty);
   });
 
   test('editing a local-only row succeeds while S3 is unreachable', () async {
@@ -1782,7 +1835,7 @@ void main() {
     final browser = EntryBrowserController(
       session: session,
       activeStore: active,
-      preferences: PreferencesService(),
+      preferences: testPreferences(),
     );
     addTearDown(browser.dispose);
     browser.start();

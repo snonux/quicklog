@@ -16,6 +16,7 @@ import 'package:quicklog/services/s3_object_client.dart';
 import 'package:quicklog/services/s3_session_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/fake_atomic_s3_state.dart';
 import 'support/memory_s3_object_client.dart';
 
 LocatedLogEntry _remoteOnly(String noteId) => LocatedLogEntry(
@@ -25,7 +26,12 @@ LocatedLogEntry _remoteOnly(String noteId) => LocatedLogEntry(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  forEachS3StateBackend(_repairSuite);
+}
 
+/// Declared once per repair-state backend by [forEachS3StateBackend];
+/// [atomic] is true for the Android store.
+void _repairSuite(bool atomic) {
   const id = 'ql-260927-120000.md';
 
   LocatedLogEntry both(String noteId) => LocatedLogEntry(
@@ -198,7 +204,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('edited');
       await client.putText(id, 's3 old');
@@ -433,7 +439,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('keep');
       await client.putText(id, 'remote');
@@ -501,7 +507,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('original edit');
       await client.putText(id, 'remote');
@@ -535,7 +541,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await client.putText(id, 'remote');
       await queued.enqueueDelete(id);
@@ -555,7 +561,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await client.putText(id, 'remote');
       await queued.enqueueUpload(id);
@@ -575,7 +581,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('edited');
       await client.putText(id, 'remote');
@@ -596,7 +602,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await client.putText(id, 'remote');
       await queued.enqueueDelete(id);
@@ -616,7 +622,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('keep');
       await client.putText(id, 'remote');
@@ -694,7 +700,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('keep');
       await client.putText(id, 'remote');
@@ -715,7 +721,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('keep');
       await client.putText(id, 'remote');
@@ -737,7 +743,7 @@ void main() {
         'flutter.Directory': tmp.path,
         'flutter.DualWritePending': '{',
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
 
       final repaired = await queued.replay(local: LocalNoteStore(tmp.path), s3: s3);
@@ -760,7 +766,7 @@ void main() {
         'flutter.Directory': tmp.path,
         'flutter.DualWritePending': '[]',
       });
-      final queued = DualWriteS3Repair(preferences: PreferencesService());
+      final queued = DualWriteS3Repair(preferences: testPreferences());
 
       await expectLater(
         queued.enqueueUpload(id),
@@ -781,7 +787,7 @@ void main() {
         'flutter.Directory': tmp.path,
         'flutter.DualWritePending': raw,
       });
-      final queued = DualWriteS3Repair(preferences: PreferencesService());
+      final queued = DualWriteS3Repair(preferences: testPreferences());
 
       await expectLater(
         queued.enqueueUpload('ql-260927-120001.md'),
@@ -802,7 +808,7 @@ void main() {
         'flutter.Directory': tmp.path,
         'flutter.DualWritePending': raw,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       await File(p.join(tmp.path, id)).writeAsString('edited');
       await client.putText(id, 'remote');
@@ -880,7 +886,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       final remoteClient = _DeleteFolderOnDelete(tmp.path);
       final remote = S3NoteStore(remoteClient);
@@ -919,7 +925,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       final remoteClient = _DeleteRemovedThenUnreadable();
       final remote = S3NoteStore(remoteClient);
@@ -941,7 +947,7 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       final queued = DualWriteS3Repair(preferences: prefs);
       final remoteClient = _PutOkDeleteFails();
       final remote = S3NoteStore(remoteClient);
@@ -1030,11 +1036,20 @@ void main() {
       SharedPreferences.setMockInitialValues(<String, Object>{
         'flutter.Directory': tmp.path,
       });
-      final prefs = PreferencesService();
+      final prefs = testPreferences();
       const other = 'ql-260927-120001.md';
-      await prefs.setDualWritePendingFolders({
+      final folders = {
         tmp.path: (uploads: [id], deletes: const [other]),
-      });
+      };
+      if (prefs.usesAtomicS3State) {
+        // Android changes repairs one note at a time, never in bulk.
+        await expectLater(
+          prefs.setDualWritePendingFolders(folders),
+          throwsStateError,
+        );
+        return;
+      }
+      await prefs.setDualWritePendingFolders(folders);
 
       final stored = await SharedPreferences.getInstance();
       final raw = stored.getString('DualWritePending');
@@ -1062,7 +1077,7 @@ void main() {
         'flutter.S3AccessKeyId': 'AKIA_TEST',
         'flutter.S3SecretAccessKey': 'secret_test',
       });
-      prefs = PreferencesService();
+      prefs = testPreferences();
       session = S3SessionController(preferences: prefs);
       await session.load();
       client = MemoryS3ObjectClient();
