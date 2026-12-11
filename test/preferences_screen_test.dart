@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -240,6 +241,108 @@ void main() {
     expect(find.text('S3 only'), findsOneWidget);
   });
 
+  // Back pressed while the spinner shows: _load used to resume afterwards and
+  // write into the disposed text controllers.
+  testWidgets('leaving before the settings load writes nothing after dispose', (
+    tester,
+  ) async {
+    final directory = Completer<String>();
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+    );
+    unawaited(
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => PreferencesScreen(
+            session: session,
+            preferences: _ScriptedPreferences(
+              directory: () => directory.future,
+            ),
+          ),
+        ),
+      ),
+    );
+    // The spinner animates forever, so pump past the route transition
+    // instead of settling.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    navigator.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(PreferencesScreen), findsNothing);
+    directory.complete(tmp.path);
+    await pumpWithIo(tester);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a load error is shown instead of an endless spinner', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PreferencesScreen(
+          session: session,
+          preferences: _ScriptedPreferences(
+            directory: () async =>
+                throw const FileSystemException('No home directory'),
+          ),
+        ),
+      ),
+    );
+    await pumpWithIo(tester);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.text('Cannot load settings'), findsOneWidget);
+    expect(find.textContaining('No home directory'), findsOneWidget);
+  });
+
+  // Save used to drop _persist's Future: a throw there neither popped the
+  // screen nor told the user, with the settings half-written.
+  testWidgets('a Save that fails is reported and keeps the screen open', (
+    tester,
+  ) async {
+    final scheduler = S3RetryScheduler(
+      retry: () async {},
+      jobs: _ThrowingJobs(),
+      android: true,
+    );
+    S3RetryScheduler.current = scheduler;
+    addTearDown(() => S3RetryScheduler.current = null);
+    addTearDown(scheduler.dispose);
+    await pumpPrefs(tester, tmp.path);
+    await tester.tap(find.byTooltip('Save'));
+    await pumpWithIo(tester);
+    expect(find.text('Save failed'), findsOneWidget);
+    expect(find.text('cancel failed'), findsOneWidget);
+    expect(find.text('Preferences'), findsOneWidget);
+  });
+
+  // Negative: a Save that succeeds pops the screen and shows no failure.
+  testWidgets('a successful Save pops without a failure dialog', (
+    tester,
+  ) async {
+    final navigator = GlobalKey<NavigatorState>();
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'flutter.Directory': tmp.path,
+    });
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+    );
+    unawaited(
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => PreferencesScreen(session: session),
+        ),
+      ),
+    );
+    await pumpWithIo(tester);
+    await tester.tap(find.byTooltip('Save'));
+    await pumpWithIo(tester);
+    expect(find.text('Save failed'), findsNothing);
+    expect(find.byType(PreferencesScreen), findsNothing);
+  });
+
   group('export / import with a system file dialog', () {
     late _FakeSettingsFiles files;
 
@@ -416,6 +519,18 @@ void main() {
       expect(session.preferredMode, StorageMode.local);
     });
   });
+}
+
+/// Real preferences, except that [directory] runs the given callback so a test
+/// can hold the first await of the screen's load open or make it throw.
+class _ScriptedPreferences extends PreferencesService {
+  _ScriptedPreferences({required Future<String> Function() directory})
+    : _directory = directory;
+
+  final Future<String> Function() _directory;
+
+  @override
+  Future<String> directory() => _directory();
 }
 
 /// A job queue whose WorkManager calls fail, like a platform channel error.

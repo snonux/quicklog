@@ -68,6 +68,8 @@ class _PreferencesScreenState extends State<PreferencesScreen>
   List<int> _retryMinutes = [];
   bool _retryInBackground = false;
   bool _loaded = false;
+  // Set when the initial load threw; the screen shows it instead of spinning.
+  Object? _loadError;
   bool _testing = false;
   // Whether the configured directory is actually writable -- not whether the
   // All files access permission is held. See canWriteToDirectory().
@@ -97,7 +99,19 @@ class _PreferencesScreenState extends State<PreferencesScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _load();
+    unawaited(_initialLoad());
+  }
+
+  /// First load of the form. [_load] itself rethrows (the import path reports
+  /// its errors), so here a failure replaces the spinner with the error rather
+  /// than escaping to the zone handler and leaving the spinner up forever.
+  Future<void> _initialLoad() async {
+    try {
+      await _load();
+    } catch (e) {
+      debugPrint('Loading preferences failed: $e');
+      if (mounted) setState(() => _loadError = e);
+    }
   }
 
   @override
@@ -109,23 +123,34 @@ class _PreferencesScreenState extends State<PreferencesScreen>
     }
   }
 
+  /// Reads every setting into the form. All reads happen before any field is
+  /// touched, and the form is only written if the screen is still mounted:
+  /// Back pressed during the reads disposes the controllers, and writing to
+  /// them afterwards trips debugAssertNotDisposed.
   Future<void> _load() async {
-    _dirController.text = await _prefs.directory();
+    final directory = await _prefs.directory();
     final folder = await _prefs.scopedFolder();
+    final autoLog = await _prefs.autoLogSharedText();
+    final storageMode = await _prefs.storageMode();
+    final retrySchedule = await _prefs.s3RetrySchedule();
+    final retryInBackground = await _prefs.s3RetryInBackground();
+    final s3 = await _prefs.s3Config();
+    final apiLevel = await StorageAccessService.storageApiLevel();
+    if (!mounted) return;
+    _dirController.text = directory;
     _scopedFolder = folder == null
         ? null
         : ScopedFolder(folder.uri, folder.name);
-    _autoLog = await _prefs.autoLogSharedText();
-    _storageMode = await _prefs.storageMode();
-    _retryMinutes = (await _prefs.s3RetrySchedule()).minutes.toList();
-    _retryInBackground = await _prefs.s3RetryInBackground();
-    final s3 = await _prefs.s3Config();
+    _autoLog = autoLog;
+    _storageMode = storageMode;
+    _retryMinutes = retrySchedule.minutes.toList();
+    _retryInBackground = retryInBackground;
     _endpointController.text = s3.endpoint;
     _regionController.text = s3.region;
     _bucketController.text = s3.bucket;
     _accessKeyController.text = s3.accessKeyId;
     _secretController.text = s3.secretAccessKey;
-    _androidStorageApiLevel = await StorageAccessService.storageApiLevel();
+    _androidStorageApiLevel = apiLevel;
     await _checkLocalAccess();
     if (!mounted) return;
     setState(() => _loaded = true);
@@ -292,7 +317,15 @@ class _PreferencesScreenState extends State<PreferencesScreen>
       );
       return;
     }
-    await _persist();
+    // A throw here (e.g. the retry scheduler refresh) used to escape the
+    // dropped onPressed Future: no pop, no message. Report it and stay open so
+    // the user knows settings may be partly written and can press Save again.
+    try {
+      await _persist();
+    } catch (e) {
+      await _showFailure('Save failed', e);
+      return;
+    }
     if (!mounted) return;
     Navigator.of(context).pop();
   }
@@ -444,15 +477,19 @@ class _PreferencesScreenState extends State<PreferencesScreen>
     return confirmed == true;
   }
 
+  /// The user-facing text for [error], shared by [_showFailure] and the
+  /// load-error view.
+  static String _describe(Object error) => switch (error) {
+    SettingsImportException(:final message) => message,
+    FileSystemException(:final message, :final osError) =>
+      osError == null ? message : '$message: ${osError.message}',
+    PlatformException(:final message, :final code) => message ?? code,
+    _ => '$error',
+  };
+
   Future<void> _showFailure(String title, Object error) async {
     if (!mounted) return;
-    final message = switch (error) {
-      SettingsImportException(:final message) => message,
-      FileSystemException(:final message, :final osError) =>
-        osError == null ? message : '$message: ${osError.message}',
-      PlatformException(:final message, :final code) => message ?? code,
-      _ => '$error',
-    };
+    final message = _describe(error);
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -543,8 +580,23 @@ class _PreferencesScreenState extends State<PreferencesScreen>
     super.dispose();
   }
 
+  /// Shown in place of the spinner when [_initialLoad] failed. The app bar
+  /// keeps Back available; there is no Save, since the form was never filled.
+  Widget _buildLoadError(Object error) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Preferences')),
+      body: ListTile(
+        leading: const Icon(Icons.error_outline),
+        title: const Text('Cannot load settings'),
+        subtitle: Text(_describe(error)),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final loadError = _loadError;
+    if (loadError != null) return _buildLoadError(loadError);
     if (!_loaded) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -555,7 +607,7 @@ class _PreferencesScreenState extends State<PreferencesScreen>
           IconButton(
             tooltip: 'Save',
             icon: const Icon(Icons.check),
-            onPressed: _save,
+            onPressed: () => unawaited(_save()),
           ),
         ],
       ),
