@@ -1541,6 +1541,79 @@ void _recoverySuite(bool atomic) {
     expect(await local.read(entry.id), 'note');
   });
 
+  // The next two pin the guards that sit between the drop's last re-read
+  // and its delete; earlier checks cannot see either change.
+  test(
+    'a device edit landing behind the first drop read is not deleted',
+    () async {
+      final spy = _SpyStore(local);
+      await useSpiedFolder(spy);
+      final entry = await local.create('uploaded', now: DateTime(2026, 9, 1));
+      // Once the upload has landed, the next read is the drop's first check.
+      // The edit goes straight to the device right behind it (no queued
+      // repair, no busy fallback), so only the re-read before the delete
+      // can notice it.
+      remote.afterPut = () async {
+        remote.afterPut = null;
+        spy.afterRead = (id) async {
+          spy.afterRead = null;
+          await local.update(id, 'edited meanwhile');
+        };
+      };
+
+      await active.replayS3OnlyLocalNotes();
+
+      expect(utf8.decode(remote.objects[entry.id]!), 'uploaded');
+      // The bucket never received this text: the device file must remain.
+      expect(
+        await File('${directory.path}/${entry.id}').readAsString(),
+        'edited meanwhile',
+      );
+    },
+  );
+
+  test(
+    'a busy save landing during the last drop read is not deleted',
+    () async {
+      final spy = _SpyStore(local);
+      await useSpiedFolder(spy);
+      final stamp = DateTime(2026, 9, 1);
+      final entry = await local.create('uploaded', now: stamp);
+      var foreground = true;
+      active.automaticRecoveryAllowed = () => foreground;
+      // The second read after the upload is the drop's re-read before the
+      // delete. A same-second busy save lands after it has read the old
+      // text; then the app leaves the foreground, so the fallback's own
+      // reconcile does not run and the device file is the only copy of the
+      // saved text.
+      NoteCreateResult? busy;
+      var readsAfterPut = 0;
+      remote.afterPut = () async {
+        remote.afterPut = null;
+        spy.afterRead = (_) async {
+          if (++readsAfterPut < 2) return;
+          spy.afterRead = null;
+          busy = await active.createNote('saved meanwhile', now: stamp);
+          foreground = false;
+        };
+      };
+
+      await active.replayS3OnlyLocalNotes();
+
+      expect(busy?.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(utf8.decode(remote.objects[entry.id]!), 'uploaded');
+      expect(
+        await File('${directory.path}/${entry.id}').readAsString(),
+        'saved meanwhile',
+      );
+
+      // Back in the foreground, the busy save reaches the bucket.
+      foreground = true;
+      await active.replayS3OnlyLocalNotes();
+      expect(utf8.decode(remote.objects[entry.id]!), 'saved meanwhile');
+    },
+  );
+
   test('a matching copy with replacement characters is kept as well', () async {
     final entry = await local.create('caf�', now: DateTime(2026, 9, 1));
     await remote.putText(entry.id, 'caf�');
