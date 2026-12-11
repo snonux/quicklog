@@ -53,10 +53,7 @@ void main() {
     });
 
     test('whitespace-only credentials become empty, not credentials', () {
-      final config = S3Config.fromRaw(
-        accessKeyId: '  ',
-        secretAccessKey: '\n',
-      );
+      final config = S3Config.fromRaw(accessKeyId: '  ', secretAccessKey: '\n');
       expect(config.accessKeyId, '');
       expect(config.secretAccessKey, '');
       expect(config.hasCredentials, isFalse);
@@ -131,7 +128,12 @@ void main() {
 
     test('valid settings pass', () {
       expect(MinioS3ObjectClient.settingsError(raw()), isNull);
-      expect(MinioS3ObjectClient.settingsError(S3Config.fromRaw()), isNull);
+      expect(
+        MinioS3ObjectClient.settingsError(
+          S3Config.fromRaw(accessKeyId: 'a', secretAccessKey: 's'),
+        ),
+        isNull,
+      );
     });
 
     test('blank or padded fields are judged as they will be read back', () {
@@ -184,6 +186,37 @@ void main() {
           usesS3: false,
         ),
         isNull,
+      );
+      expect(
+        MinioS3ObjectClient.settingsError(S3Config.fromRaw(), usesS3: false),
+        isNull,
+      );
+    });
+
+    test('missing or blank credentials are refused while S3 is in use', () {
+      const required = 'access key and secret are required';
+      for (final (key, secret) in [
+        ('', ''),
+        ('AKIA', ''),
+        ('', 'secret'),
+        ('  ', '\n'),
+      ]) {
+        expect(
+          MinioS3ObjectClient.settingsError(
+            S3Config.fromRaw(accessKeyId: key, secretAccessKey: secret),
+          ),
+          required,
+          reason: 'key "$key", secret "$secret"',
+        );
+      }
+    });
+
+    test('a malformed endpoint is reported before missing credentials', () {
+      expect(
+        MinioS3ObjectClient.settingsError(
+          S3Config.fromRaw(endpoint: 'http://'),
+        ),
+        'S3 endpoint has no host: http://',
       );
     });
   });

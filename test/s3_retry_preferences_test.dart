@@ -19,6 +19,9 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'flutter.Directory': directory.path,
       'flutter.StorageMode': 's3',
+      // Save refuses S3 only without keys, so the form must carry some.
+      'flutter.S3AccessKeyId': 'AKIA_TEST',
+      'flutter.S3SecretAccessKey': 'secret_test',
       'flutter.S3RetryTimes': ['08:00', '20:15'],
     });
     prefs = PreferencesService();

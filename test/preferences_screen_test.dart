@@ -343,6 +343,75 @@ void main() {
     expect(find.byType(PreferencesScreen), findsNothing);
   });
 
+  group('S3 credentials at Save', () {
+    /// Opens Preferences on top of a host page so a successful Save (which
+    /// pops) is observable, with S3 only chosen and the keys as given.
+    Future<void> saveS3Only(
+      WidgetTester tester, {
+      required String key,
+      required String secret,
+    }) async {
+      final navigator = GlobalKey<NavigatorState>();
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'flutter.Directory': tmp.path,
+      });
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+      );
+      unawaited(
+        navigator.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => PreferencesScreen(session: session),
+          ),
+        ),
+      );
+      await pumpWithIo(tester);
+      await tester.tap(find.text('S3 only'));
+      await tester.pump();
+      // The S3 fields are built lazily below the fold.
+      for (final (field, value) in [
+        ('prefs.s3AccessKeyId', key),
+        ('prefs.s3SecretAccessKey', secret),
+      ]) {
+        final finder = find.byKey(ValueKey(field));
+        await tester.scrollUntilVisible(
+          finder,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.enterText(finder, value);
+      }
+      await tester.tap(find.byTooltip('Save'));
+      await pumpWithIo(tester);
+    }
+
+    Future<StorageMode?> savedMode(WidgetTester tester) =>
+        tester.runAsync(() => PreferencesService().storageMode());
+
+    // Blank keys used to be stored, after which every save and resolve()
+    // armed the degrade window ("S3 unavailable") instead of Save refusing.
+    testWidgets('S3 only with blank keys is refused and nothing is saved', (
+      tester,
+    ) async {
+      await saveS3Only(tester, key: '  ', secret: '');
+      expect(
+        find.text('Invalid S3 settings: access key and secret are required'),
+        findsOneWidget,
+      );
+      expect(find.byType(PreferencesScreen), findsOneWidget);
+      expect(await savedMode(tester), StorageMode.local);
+      expect(session.preferredMode, StorageMode.local);
+    });
+
+    // Negative: with both keys filled in the same Save goes through.
+    testWidgets('S3 only with both keys saves and pops', (tester) async {
+      await saveS3Only(tester, key: 'AKIA', secret: 'secret');
+      expect(find.textContaining('Invalid S3 settings'), findsNothing);
+      expect(find.byType(PreferencesScreen), findsNothing);
+      expect(await savedMode(tester), StorageMode.s3);
+    });
+  });
+
   group('export / import with a system file dialog', () {
     late _FakeSettingsFiles files;
 

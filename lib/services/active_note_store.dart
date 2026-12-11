@@ -476,8 +476,8 @@ class ActiveNoteStore {
       final location = await _resolveLocalWithKey();
       final local = location.store;
       final folderKey = location.key;
-      final config = await _prefs.s3Config();
-      if (!config.hasCredentials) return;
+      final config = await _savedS3Config();
+      if (config == null) return;
       final receiptScope = S3UploadReceipts.scope(config, folderKey);
       final localEntries = await _serializeS3OnlyWrite(() async {
         // Keep the listing and prune in the same cross-engine lease so a
@@ -733,8 +733,8 @@ class ActiveNoteStore {
     if (_session.preferredMode != StorageMode.both) return;
     if (!_session.shouldAttemptS3) return;
     if (!await _repairs.hasPending()) return;
-    final config = await _prefs.s3Config();
-    if (!config.hasCredentials) return;
+    final config = await _savedS3Config();
+    if (config == null) return;
     final S3NoteStore s3;
     try {
       s3 = _s3StoreFor(config, markFailures: false);
@@ -753,23 +753,13 @@ class ActiveNoteStore {
       // in this mode); new notes go through createNote, which writes both.
       return local;
     }
-    if (_session.shouldAttemptS3) {
-      final config = await _prefs.s3Config();
-      if (!config.hasCredentials) {
-        // Preferred S3 but nothing to authenticate with: fall back to local
-        // and arm degrade so the banner / retry path stay consistent.
-        await _session.markS3Failed();
-        return local;
-      }
-    }
-    return _session.resolveStore(
-      local: () => local,
-      s3: () {
-        // resolveStore expects a sync factory; build from last-known config
-        // via a thin deferred wrapper that loads prefs on first use.
-        return LazyS3NoteStore(() => _buildS3Store(markFailures: true));
-      },
-    );
+    // Outside the degrade window, the saved settings decide; without
+    // credentials (old stored values only) the helper falls back to local.
+    final config = _session.shouldAttemptS3 ? await _savedS3Config() : null;
+    if (config == null) return local;
+    // The client is built on first use, so resolving alone never throws an
+    // S3ConfigException; invalid settings surface on the first operation.
+    return LazyS3NoteStore(() async => _s3StoreFor(config, markFailures: true));
   }
 
   /// Selected local store. A revoked SAF grant stays selected and fails
@@ -895,15 +885,9 @@ class ActiveNoteStore {
   /// The S3 settings to create a note with, or null when S3 is part of the
   /// target but this note must go local-only without contacting it: inside
   /// the degrade window (no network timeout spent on every note), or without
-  /// credentials (arms the degrade window so the banner / retry path stay
-  /// consistent).
-  Future<S3Config?> _s3ConfigForCreate() async {
-    if (!_session.shouldAttemptS3) return null;
-    final config = await _prefs.s3Config();
-    if (config.hasCredentials) return config;
-    await _session.markS3Failed();
-    return null;
-  }
+  /// credentials (see [_savedS3Config]).
+  Future<S3Config?> _s3ConfigForCreate() async =>
+      _session.shouldAttemptS3 ? _savedS3Config() : null;
 
   /// [StorageMode.s3] while another write holds the S3 lane: the note is
   /// written locally right away with the same [stamp] (hence the same id)
@@ -1108,10 +1092,9 @@ class ActiveNoteStore {
     if (!merge) {
       return BrowserNoteSources(local: local, mergeWhenS3Preferred: false);
     }
-    // Preferred S3 with empty credentials: degrade once, list local only.
-    final config = await _prefs.s3Config();
-    if (!config.hasCredentials) {
-      if (!_session.isDegraded) await _session.markS3Failed();
+    // Preferred S3 without credentials (see [_savedS3Config]): local only.
+    final config = await _savedS3Config();
+    if (config == null) {
       return BrowserNoteSources(local: local, mergeWhenS3Preferred: true);
     }
     final S3NoteStore s3;
@@ -1153,9 +1136,27 @@ class ActiveNoteStore {
 
   Future<S3Config> loadConfig() => _prefs.s3Config();
 
-  Future<S3NoteStore> _buildS3Store({required bool markFailures}) async {
+  /// The saved S3 settings, or null when they hold no credentials.
+  ///
+  /// Preferences Save and settings import refuse an S3 mode without keys
+  /// ([MinioS3ObjectClient.settingsError]), so null means values stored by
+  /// an older version. This is the one runtime check for that, shared by
+  /// every entry point, with one reaction: arm the degrade window unless it
+  /// is already armed (so repeated calls do not push it forward), which
+  /// shows the "S3 unavailable" banner and routes notes to the local folder.
+  Future<S3Config?> _savedS3Config() async {
     final config = await _prefs.s3Config();
-    if (!config.hasCredentials) {
+    if (config.hasCredentials) return config;
+    if (!_session.isDegraded) await _session.markS3Failed();
+    return null;
+  }
+
+  /// Store for the session probe. Throws [StateError] without credentials
+  /// (the probe fails, so Retry reports S3 unavailable) and
+  /// [S3ConfigException] when the settings cannot build a client.
+  Future<S3NoteStore> _buildS3Store({required bool markFailures}) async {
+    final config = await _savedS3Config();
+    if (config == null) {
       throw StateError(
         'S3 credentials are not configured. Set access key and secret in Preferences.',
       );

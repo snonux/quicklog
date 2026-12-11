@@ -399,6 +399,62 @@ void main() {
       expect(fakeS3.objects, isEmpty);
     });
   });
+
+  // Save and import now refuse an S3 mode without keys, so these are values
+  // stored by an older version. Every entry point reacts the same way: arm
+  // the degrade window once, never push an armed one forward, touch no S3.
+  group('stored S3 mode without credentials', () {
+    Future<void> dropCredentials() async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('S3AccessKeyId');
+      await prefs.remove('S3SecretAccessKey');
+    }
+
+    for (final mode in [StorageMode.s3, StorageMode.both]) {
+      test('${mode.name}: an armed window is not pushed forward', () async {
+        final active = await storeFor(mode, credentials: false);
+        await session.markS3Failed();
+        final until = session.degradedUntil;
+
+        await active.resolve();
+        await active.resolveBrowserSources();
+        await active.createNote('kept', now: now);
+        await active.replayS3OnlyLocalNotes(retryWhileDegraded: true);
+
+        expect(session.degradedUntil, until);
+        expect(localText(), 'kept');
+        expect(factoryCalls, 0);
+      });
+    }
+
+    test('s3: recovery replay arms the window and keeps the note', () async {
+      final active = await storeFor(StorageMode.s3, credentials: false);
+      File(p.join(tmp.path, id)).writeAsStringSync('waiting');
+
+      await active.replayS3OnlyLocalNotes();
+
+      expect(session.isDegraded, isTrue);
+      expect(localText(), 'waiting');
+      expect(factoryCalls, 0);
+    });
+
+    test('both: repair replay arms the window and keeps the queue', () async {
+      final active = await storeFor(StorageMode.both);
+      await session.markS3Failed();
+      await active.createNote('queued', now: now);
+      await dropCredentials();
+      // Switching through local clears the window without a recovery run.
+      await session.setPreferredMode(StorageMode.local);
+      await session.setPreferredMode(StorageMode.both);
+      expect(session.isDegraded, isFalse);
+
+      await active.replayDualWriteRepairs();
+
+      expect(session.isDegraded, isTrue);
+      expect(fakeS3.objects, isEmpty);
+      expect(factoryCalls, 0);
+    });
+  });
 }
 
 /// A lease another Flutter engine holds while [held] returns true: [acquire]

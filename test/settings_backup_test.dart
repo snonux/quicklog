@@ -347,6 +347,46 @@ void main() {
     });
 
     test(
+      'an S3 mode without credentials is refused and changes nothing',
+      () async {
+        // Neither the file nor the stored prefs hold keys, so the merged
+        // settings would leave S3 only with nothing to authenticate with.
+        final doc = validDoc();
+        final settings = doc['settings'] as Map<String, Object?>;
+        final s3 = settings['s3'] as Map<String, Object?>;
+        settings['storageMode'] = 's3';
+        s3.remove('accessKeyId');
+        s3['secretAccessKey'] = '  ';
+        await expectLater(
+          service().importJson(jsonEncode(doc)),
+          throwsA(
+            isA<SettingsImportException>().having(
+              (e) => e.toString(),
+              'message',
+              contains('access key and secret are required'),
+            ),
+          ),
+        );
+        expect(await PreferencesService().storageMode(), StorageMode.local);
+        expect(session.preferredMode, StorageMode.local);
+      },
+    );
+
+    // Negative: keys already stored on the device count, so a file that
+    // leaves them out (null = keep current) still imports an S3 mode.
+    test('an S3 import may rely on the stored credentials', () async {
+      SharedPreferences.setMockInitialValues(nonDefaultStorage);
+      final doc = validDoc();
+      final settings = doc['settings'] as Map<String, Object?>;
+      final s3 = settings['s3'] as Map<String, Object?>;
+      settings['storageMode'] = 's3';
+      s3.remove('accessKeyId');
+      s3.remove('secretAccessKey');
+      await service().importJson(jsonEncode(doc));
+      expect(await PreferencesService().storageMode(), StorageMode.s3);
+    });
+
+    test(
       'import stores a padded or blank region trimmed, not defaulted',
       () async {
         // setS3Config only trims: a blank region is stored as '', and the
@@ -355,6 +395,8 @@ void main() {
           const QuicklogSettings(
             storageMode: StorageMode.both,
             s3Region: '   ',
+            s3AccessKeyId: 'AKIA',
+            s3SecretAccessKey: 'secret',
           ),
         );
         final prefs = await SharedPreferences.getInstance();

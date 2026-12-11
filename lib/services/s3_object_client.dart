@@ -91,10 +91,23 @@ class MinioS3ObjectClient implements S3ObjectClient {
   ///
   /// The one validation rule shared by Save/Export in Preferences, settings
   /// import and the drain CLI: [config] is judged as it will be read back
-  /// ([S3Config.normalized]) by [configError]. Nothing is checked when
-  /// [usesS3] is false, so settings the storage mode ignores never block.
-  static String? settingsError(S3Config config, {bool usesS3 = true}) =>
-      usesS3 ? configError(config.normalized()) : null;
+  /// ([S3Config.normalized]) by [configError], then must carry both an
+  /// access key and a secret. A malformed endpoint or bucket is reported
+  /// first, as the more specific fix. Nothing is checked when [usesS3] is
+  /// false, so settings the storage mode ignores never block.
+  ///
+  /// Refusing missing credentials here, at the boundary, is what lets
+  /// ActiveNoteStore keep a single runtime check, needed only for values
+  /// stored by versions that did not refuse them.
+  static String? settingsError(S3Config config, {bool usesS3 = true}) {
+    if (!usesS3) return null;
+    final normalized = config.normalized();
+    final invalid = configError(normalized);
+    if (invalid != null) return invalid;
+    return normalized.hasCredentials
+        ? null
+        : 'access key and secret are required';
+  }
 
   static Minio _minioFor(S3Config config) => Minio(
     endPoint: config.host,
