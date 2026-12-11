@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:quicklog/services/active_note_store.dart';
 import 'package:quicklog/services/preferences.dart';
 import 'package:quicklog/services/s3_object_client.dart';
+import 'package:quicklog/services/s3_operation_lease.dart';
 import 'package:quicklog/services/s3_session_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -29,11 +30,13 @@ void main() {
 
   /// A store over prefs seeded with [mode]; [credentials] false leaves the
   /// S3 keys empty, [blockLocal] points the log directory below a regular
-  /// file so every local write fails.
+  /// file so every local write fails. [leaseBusy] makes every S3 operation
+  /// lease report that another engine holds the S3 write lane.
   Future<ActiveNoteStore> storeFor(
     StorageMode mode, {
     bool credentials = true,
     bool blockLocal = false,
+    bool leaseBusy = false,
   }) async {
     var dir = tmp.path;
     if (blockLocal) {
@@ -58,6 +61,7 @@ void main() {
         if (error != null) throw error;
         return fakeS3;
       },
+      operationLeaseFactory: leaseBusy ? _BusyLease.new : null,
     );
   }
 
@@ -206,6 +210,32 @@ void main() {
           // inside the S3 fallback.
           expect(stack.toString(), contains('log_service.dart'));
         });
+
+        test('S3 lane busy with a failing local write: the local error '
+            'propagates, not S3OperationBusy', () async {
+          final active = await storeFor(
+            mode,
+            blockLocal: true,
+            leaseBusy: true,
+          );
+
+          await expectLater(
+            active.createNote('lost', now: now),
+            throwsA(isA<FileSystemException>()),
+          );
+          expect(fakeS3.objects, isEmpty);
+        });
+
+        test('S3 lane busy with a working local write: kept locally, '
+            'nothing thrown', () async {
+          final active = await storeFor(mode, leaseBusy: true);
+
+          final result = await active.createNote('busy', now: now);
+
+          expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+          expect(localText(), 'busy');
+          expect(fakeS3.objects, isEmpty);
+        });
       } else {
         test(
           'ArgumentError propagates before any local write is attempted',
@@ -272,4 +302,13 @@ void main() {
     expect(fakeS3.objects.keys, [id]);
     expect(session.isDegraded, isFalse);
   });
+}
+
+/// A lease another Flutter engine always holds: [acquire] never succeeds, so
+/// every S3 operation throws [S3OperationBusy].
+class _BusyLease extends S3OperationLease {
+  _BusyLease() : super(android: false);
+
+  @override
+  Future<bool> acquire() async => false;
 }

@@ -1004,11 +1004,14 @@ class ActiveNoteStore {
         ),
       };
     } on S3OperationBusy {
-      if (localAttempt case _LocalWritten(:final entry)) {
-        await _repairs.enqueueUpload(entry.id, folderKey: folderKey);
-        return (entry: entry, outcome: NoteCreateOutcome.savedLocalOnly);
-      }
-      rethrow;
+      // Another engine holds the S3 lane: keep the local copy and queue its
+      // upload. If the local write failed too, the note is nowhere, and the
+      // broken folder is the error the user must see — not the transient
+      // busy lane — so entryOrRethrow() rethrows the local error with its
+      // original stack trace instead of S3OperationBusy.
+      final entry = localAttempt.entryOrRethrow();
+      await _repairs.enqueueUpload(entry.id, folderKey: folderKey);
+      return (entry: entry, outcome: NoteCreateOutcome.savedLocalOnly);
     } on ArgumentError {
       // The local copy already landed: report it rather than hiding a saved
       // note behind an error (a re-log would duplicate). Without one there
