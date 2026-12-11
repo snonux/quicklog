@@ -1600,7 +1600,7 @@ void _recoverySuite(bool atomic) {
 
       await active.replayS3OnlyLocalNotes();
 
-      expect(busy?.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(busy?.outcome, NoteCreateOutcome.savedLocalQueued);
       expect(utf8.decode(remote.objects[entry.id]!), 'uploaded');
       expect(
         await File('${directory.path}/${entry.id}').readAsString(),
