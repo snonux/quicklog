@@ -42,14 +42,24 @@ void main() {
       expect(config.useSSL, isTrue);
     });
 
-    test('credentials are kept verbatim, never trimmed', () {
+    test('credentials are trimmed at the edges only', () {
       final config = S3Config.fromRaw(
-        accessKeyId: ' AKIA ',
-        secretAccessKey: ' sekrit ',
+        accessKeyId: ' AKIA\t',
+        secretAccessKey: ' sek rit \n',
       );
-      expect(config.accessKeyId, ' AKIA ');
-      expect(config.secretAccessKey, ' sekrit ');
+      expect(config.accessKeyId, 'AKIA');
+      expect(config.secretAccessKey, 'sek rit');
       expect(config.hasCredentials, isTrue);
+    });
+
+    test('whitespace-only credentials become empty, not credentials', () {
+      final config = S3Config.fromRaw(
+        accessKeyId: '  ',
+        secretAccessKey: '\n',
+      );
+      expect(config.accessKeyId, '');
+      expect(config.secretAccessKey, '');
+      expect(config.hasCredentials, isFalse);
     });
   });
 
@@ -66,8 +76,25 @@ void main() {
       expect(config.endpoint, kDefaultS3Endpoint);
       expect(config.region, 'garage2');
       expect(config.bucket, kDefaultS3Bucket);
-      expect(config.accessKeyId, ' a ');
-      expect(config.secretAccessKey, ' s ');
+      expect(config.accessKeyId, 'a');
+      expect(config.secretAccessKey, 's');
+    });
+
+    // cx4: a key pasted from quicklog.env with a trailing space or newline
+    // must reach the signer exactly as the laptop-side tools send it.
+    test('trims credentials the way fromEnvironment does', () {
+      final app = S3Config.fromRaw(
+        accessKeyId: 'AK ',
+        secretAccessKey: 'SK\n',
+      ).normalized();
+      final env = S3Config.fromEnvironment({
+        'GARAGE_ACCESS_KEY_ID': 'AK ',
+        'GARAGE_SECRET_ACCESS_KEY': 'SK\n',
+      });
+      expect(app.accessKeyId, env.accessKeyId);
+      expect(app.secretAccessKey, env.secretAccessKey);
+      expect(app.accessKeyId, 'AK');
+      expect(app.secretAccessKey, 'SK');
     });
 
     test('is idempotent, credentials included', () {
@@ -82,7 +109,7 @@ void main() {
       expect(twice.endpoint, once.endpoint);
       expect(twice.region, once.region);
       expect(twice.bucket, once.bucket);
-      expect(twice.accessKeyId, ' AKIA ');
+      expect(twice.accessKeyId, 'AKIA');
       expect(twice.secretAccessKey, '');
       final thrice = twice.normalized();
       expect(thrice.accessKeyId, twice.accessKeyId);
@@ -185,13 +212,13 @@ void main() {
       expect(config.bucket, 'notes');
     });
 
-    test('keeps credentials as given; unset means empty', () {
+    test('trims credentials; unset means empty', () {
       final config = drain.configFromEnv({
         'GARAGE_ACCESS_KEY_ID': ' AKIA ',
         'GARAGE_SECRET_ACCESS_KEY': ' sekrit ',
       });
-      expect(config.accessKeyId, ' AKIA ');
-      expect(config.secretAccessKey, ' sekrit ');
+      expect(config.accessKeyId, 'AKIA');
+      expect(config.secretAccessKey, 'sekrit');
       final none = drain.configFromEnv({});
       expect(none.accessKeyId, '');
       expect(none.secretAccessKey, '');

@@ -18,7 +18,11 @@ class S3Config {
   /// Settings as every reader sees them: [endpoint], [region] and [bucket]
   /// are trimmed, and a missing or blank one falls back to its default
   /// ([kDefaultS3Endpoint], [kDefaultS3Region], [kDefaultS3Bucket]). The
-  /// credentials are taken verbatim (absent means empty), never trimmed.
+  /// credentials are trimmed too (absent means empty), as [fromEnvironment]
+  /// trims them: S3 keys never contain edge whitespace, so a trailing space or
+  /// newline is a paste artifact (e.g. from quicklog.env) that would otherwise
+  /// pass [hasCredentials] yet fail every signed request. Only the edges are
+  /// trimmed; inner characters are kept as typed.
   ///
   /// The single place stored preferences, the Preferences form, imported
   /// settings and the drain CLI's environment become an [S3Config]. The
@@ -35,8 +39,8 @@ class S3Config {
       endpoint: _trimmedOr(endpoint, kDefaultS3Endpoint),
       region: _trimmedOr(region, kDefaultS3Region),
       bucket: _trimmedOr(bucket, kDefaultS3Bucket),
-      accessKeyId: accessKeyId ?? '',
-      secretAccessKey: secretAccessKey ?? '',
+      accessKeyId: accessKeyId?.trim() ?? '',
+      secretAccessKey: secretAccessKey?.trim() ?? '',
     );
   }
 
