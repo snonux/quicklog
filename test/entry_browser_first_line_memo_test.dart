@@ -656,6 +656,12 @@ void main() {
         await tapAndSettle(tester, find.widgetWithText(FilledButton, 'Delete'));
 
         expect(find.textContaining('S3 copy was not deleted'), findsOneWidget);
+        // The on-device delete landed, so the S3 leftover is a notice in the
+        // default colour, not a red error.
+        expect(
+          tester.widget<SnackBar>(find.byType(SnackBar)).backgroundColor,
+          isNull,
+        );
         expect(find.text('Local + S3 · alpha'), findsNothing);
         expect(find.text('S3 · alpha'), findsOneWidget);
         expect(find.text('S3 · '), findsNothing);

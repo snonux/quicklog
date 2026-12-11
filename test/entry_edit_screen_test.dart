@@ -309,6 +309,12 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await pumpWithIo(tester);
     expect(find.textContaining('Saved on this device'), findsOneWidget);
+    // A notice, not an error: the local save succeeded, so the snack keeps
+    // the theme's default colour. Pins the fix that dropped isError here.
+    expect(
+      tester.widget<SnackBar>(find.byType(SnackBar)).backgroundColor,
+      isNull,
+    );
     expect(find.byType(TextField), findsOneWidget);
     final revert = tester.widget<OutlinedButton>(
       find.widgetWithText(OutlinedButton, 'Revert'),
