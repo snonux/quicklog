@@ -250,7 +250,7 @@ void _recoverySuite(bool atomic) {
         final result = await active
             .createNote('foreground', now: DateTime(2026, 9, 2))
             .timeout(const Duration(seconds: 2));
-        expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+        expect(result.outcome, NoteCreateOutcome.savedLocalQueued);
         expect(await local.read(result.entry.id), 'foreground');
         expect(remote.objects.containsKey(result.entry.id), isFalse);
         expect(session.isDegraded, isFalse);
@@ -363,7 +363,7 @@ void _recoverySuite(bool atomic) {
       try {
         expect(
           (await save.timeout(const Duration(seconds: 2))).outcome,
-          NoteCreateOutcome.savedLocalOnly,
+          NoteCreateOutcome.savedLocalQueued,
         );
       } finally {
         release.complete();
@@ -441,7 +441,7 @@ void _recoverySuite(bool atomic) {
         final saved = await active
             .createNote('new', now: DateTime(2026, 9, 2))
             .timeout(const Duration(seconds: 2));
-        expect(saved.outcome, NoteCreateOutcome.savedLocalOnly);
+        expect(saved.outcome, NoteCreateOutcome.savedLocalQueued);
         expect(await local.read(saved.entry.id), 'new');
         expect(remote.objects.containsKey(saved.entry.id), isFalse);
       } finally {
@@ -473,7 +473,7 @@ void _recoverySuite(bool atomic) {
         final saved = await active
             .createNote('latest', now: stamp)
             .timeout(const Duration(seconds: 2));
-        expect(saved.outcome, NoteCreateOutcome.savedLocalOnly);
+        expect(saved.outcome, NoteCreateOutcome.savedLocalQueued);
         expect(await local.read(entry.id), 'latest');
       } finally {
         release.complete();
@@ -519,7 +519,7 @@ void _recoverySuite(bool atomic) {
         final latest = await active
             .createNote('latest acknowledged', now: stamp)
             .timeout(const Duration(seconds: 2));
-        expect(latest.outcome, NoteCreateOutcome.savedLocalOnly);
+        expect(latest.outcome, NoteCreateOutcome.savedLocalQueued);
         expect(await local.read(entry.id), 'latest acknowledged');
       } finally {
         release.complete();
@@ -674,7 +674,7 @@ void _recoverySuite(bool atomic) {
         final saved = await active
             .createNote('new durable', now: DateTime(2026, 9, 2))
             .timeout(const Duration(seconds: 2));
-        expect(saved.outcome, NoteCreateOutcome.savedLocalOnly);
+        expect(saved.outcome, NoteCreateOutcome.savedLocalQueued);
         expect(await local.read(saved.entry.id), 'new durable');
         expect(await prefs.dualWritePendingUploads(), contains(saved.entry.id));
       } finally {
@@ -703,7 +703,7 @@ void _recoverySuite(bool atomic) {
       final older = active.createNote('older failure', now: stamp);
       await entered.future;
       final latest = await active.createNote('latest acknowledged', now: stamp);
-      expect(latest.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(latest.outcome, NoteCreateOutcome.savedLocalQueued);
       release.complete();
       expect((await older).outcome, NoteCreateOutcome.savedLocalOnly);
       expect(await local.read(id), 'latest acknowledged');
@@ -760,7 +760,7 @@ void _recoverySuite(bool atomic) {
             'busy B',
             now: DateTime(2026, 9, 2),
           );
-          expect(secondary.outcome, NoteCreateOutcome.savedLocalOnly);
+          expect(secondary.outcome, NoteCreateOutcome.savedLocalQueued);
           if (primaryFails) remote.failedKey = idA;
           firstRelease.complete();
           await repairEntered.future;
@@ -1218,7 +1218,7 @@ void _recoverySuite(bool atomic) {
       await active.replayS3OnlyLocalNotes();
       await active.replayS3OnlyLocalNotes();
 
-      expect(late?.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(late?.outcome, NoteCreateOutcome.savedLocalQueued);
       expect(unsafeDeletes, isEmpty);
       expect(utf8.decode(remote.objects[entry.id]!), 'saved meanwhile');
     },
@@ -1456,7 +1456,7 @@ void _recoverySuite(bool atomic) {
       final blocker = active.createNote('blocker', now: DateTime(2026, 9, 1));
       await entered.future;
       final busy = await active.createNote('busy', now: DateTime(2026, 9, 2));
-      expect(busy.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(busy.outcome, NoteCreateOutcome.savedLocalQueued);
       await prefs.setS3Config(
         S3Config.fromRaw(
           bucket: 'corrected',

@@ -8,7 +8,9 @@ import 'package:quicklog/screens/home_screen.dart';
 import 'package:quicklog/services/active_note_store.dart';
 import 'package:quicklog/services/log_service.dart';
 import 'package:quicklog/services/preferences.dart';
+import 'package:quicklog/services/s3_operation_lease.dart';
 import 'package:quicklog/services/s3_session_controller.dart';
+import 'package:quicklog/services/shared_text_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'io_pump.dart';
@@ -502,6 +504,162 @@ void main() {
     // Drain the pending degrade expiry Timer (see above).
     await tester.pump(const Duration(hours: 1));
   });
+
+  group('busy S3 lane, healthy bucket', () {
+    late String tmp;
+    late S3SessionController s3Session;
+    late _DelayedPutS3ObjectClient s3;
+    late ActiveNoteStore active;
+    late Future<NoteCreateResult> blocker;
+
+    /// An S3-only store over a healthy bucket and a fresh notes folder.
+    Future<void> setUpS3Only(WidgetTester tester) async {
+      tmp = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('ql-home-busy-'),
+      ))!.path;
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'flutter.Directory': tmp,
+        'flutter.StorageMode': 's3',
+        'flutter.S3AccessKeyId': 'AKIA_TEST',
+        'flutter.S3SecretAccessKey': 'secret_test',
+        'flutter.AutoLogSharedText': true,
+      });
+      final prefs = PreferencesService();
+      s3Session = S3SessionController(preferences: prefs);
+      await s3Session.load();
+      s3 = _DelayedPutS3ObjectClient();
+      // A lane of this test's own: the process-wide desktop lease could
+      // still be held by the previous test's trailing replay.
+      final lane = _TestLane();
+      active = ActiveNoteStore(
+        preferences: prefs,
+        session: s3Session,
+        s3ClientFactory: (_) => s3,
+        operationLeaseFactory: lane.lease,
+      );
+      addTearDown(() async {
+        s3Session.dispose();
+        final dir = Directory(tmp);
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+    }
+
+    /// [setUpS3Only] with the lane held by an earlier save still uploading
+    /// (as the post-save replay or a scheduled retry would hold it), then
+    /// [HomeScreen] on top. [autoLogShare] is fed through the share cache.
+    Future<void> pumpBusyHome(
+      WidgetTester tester, {
+      String? autoLogShare,
+    }) async {
+      await setUpS3Only(tester);
+      blocker = active.createNote('blocker', now: DateTime(2026, 9, 1));
+      for (var i = 0; i < 20 && s3.putCalls == 0; i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+      }
+      expect(s3.putCalls, 1);
+
+      final cache = _OneShareCache(autoLogShare);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeScreen(
+            session: s3Session,
+            activeStore: active,
+            sharedTextCache: cache,
+          ),
+        ),
+      );
+      await pumpWithIo(tester);
+    }
+
+    /// Releases the blocked upload and lets the replay it starts finish.
+    Future<void> drain(WidgetTester tester) async {
+      s3.finishPut();
+      await blocker;
+      await pumpWithIo(tester);
+      await tester.pump(const Duration(seconds: 5));
+    }
+
+    testWidgets('a Log text save does not claim S3 is unavailable', (
+      tester,
+    ) async {
+      await pumpBusyHome(tester);
+
+      await tester.enterText(find.byType(TextField), 'while busy');
+      await tester.tap(find.widgetWithText(FilledButton, 'Log text'));
+      await pumpWithIo(tester);
+
+      // Saved (input cleared), the bucket is healthy, nothing degraded.
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      expect(s3Session.isDegraded, isFalse);
+      expect(find.textContaining('S3 unavailable'), findsNothing);
+      expect(find.textContaining('Error:'), findsNothing);
+
+      await drain(tester);
+      // The queued note reached the bucket once the lane was free.
+      expect(s3.objects, hasLength(2));
+    });
+
+    testWidgets('an auto-logged share is confirmed plainly, so it may leave', (
+      tester,
+    ) async {
+      await pumpBusyHome(tester, autoLogShare: 'shared while busy');
+
+      // The default confirmation means the handler got no custom message,
+      // i.e. it did not treat the save as degraded and stay in front.
+      expect(find.text('Shared text has been logged.'), findsOneWidget);
+      expect(find.textContaining('S3 unavailable'), findsNothing);
+      expect(s3Session.isDegraded, isFalse);
+
+      await drain(tester);
+    });
+  });
+}
+
+/// One S3 write lane shared by the leases it hands out, like the native one.
+class _TestLane {
+  bool _held = false;
+
+  S3OperationLease lease() => _TestLease(this);
+}
+
+class _TestLease implements S3OperationLease {
+  _TestLease(this._lane);
+
+  final _TestLane _lane;
+  bool _mine = false;
+
+  @override
+  Future<bool> acquire() async {
+    if (_mine || _lane._held) return false;
+    _lane._held = _mine = true;
+    return true;
+  }
+
+  @override
+  Future<void> release() async {
+    if (_mine) _lane._held = _mine = false;
+  }
+}
+
+/// A share cache holding at most one shared text, cleared once handled.
+class _OneShareCache implements SharedTextCache {
+  _OneShareCache(this.content);
+
+  String? content;
+
+  @override
+  Future<String?> read() async => content;
+
+  @override
+  Future<bool> clearIfEquals(String expected) async {
+    if (content != expected) return false;
+    content = null;
+    return true;
+  }
 }
 
 class _DelayedPutS3ObjectClient extends MemoryS3ObjectClient {

@@ -51,6 +51,12 @@ enum NoteCreateOutcome {
   /// as present in both places.)
   savedLocalOnly,
 
+  /// S3 was part of the target and reachable, but another save, replay or
+  /// scheduled retry held the S3 lane ([S3OperationBusy]); the note is on
+  /// the local device and its upload is queued durably, to run once the
+  /// lane is free. Not an outage: no degrade window, nothing to warn about.
+  savedLocalQueued,
+
   /// Dual write: the S3 copy landed but the local write failed; the note is
   /// in the bucket only.
   savedS3Only,
@@ -792,6 +798,10 @@ class ActiveNoteStore {
   ///   device ([NoteCreateOutcome.savedLocalOnly]); a local failure still
   ///   keeps it in the bucket ([NoteCreateOutcome.savedS3Only]).
   ///
+  /// When S3 is healthy but another write holds the S3 lane, the note is
+  /// kept locally with its upload queued
+  /// ([NoteCreateOutcome.savedLocalQueued]) in both S3 modes.
+  ///
   /// When S3 is part of the target but the session is inside the degrade
   /// window, or no S3 credentials are saved, the note is written locally
   /// without contacting S3 ([NoteCreateOutcome.savedLocalOnly]); missing
@@ -837,7 +847,9 @@ class ActiveNoteStore {
     if (config == null) {
       if (_session.preferredMode == StorageMode.s3 &&
           _s3OnlyWritesPending > 0) {
-        return _createBusyS3Fallback(
+        // Skipped because S3 is degraded (or has no credentials), not
+        // because the lane is busy: report the outage, not a queued upload.
+        final busy = await _createBusyS3Fallback(
           local,
           await _prefs.s3Config(),
           text,
@@ -845,6 +857,7 @@ class ActiveNoteStore {
           revision,
           folderKey,
         );
+        return (entry: busy.entry, outcome: NoteCreateOutcome.savedLocalOnly);
       }
       return _createLocal(local, text, stamp, NoteCreateOutcome.savedLocalOnly);
     }
@@ -874,8 +887,9 @@ class ActiveNoteStore {
     return null;
   }
 
-  /// [StorageMode.s3]: the bucket first; when S3 cannot take the note it is
-  /// written locally right away with the same [stamp] (hence the same id).
+  /// [StorageMode.s3] while another write holds the S3 lane: the note is
+  /// written locally right away with the same [stamp] (hence the same id)
+  /// and its upload queued, reported as [NoteCreateOutcome.savedLocalQueued].
   Future<NoteCreateResult> _createBusyS3Fallback(
     NoteStore local,
     S3Config config,
@@ -895,7 +909,7 @@ class ActiveNoteStore {
     final fallback = _BusyFallback(text, config, saved, revision, folderKey);
     _busyFallbacks[scope] = fallback;
     try {
-      return (entry: await saved, outcome: NoteCreateOutcome.savedLocalOnly);
+      return (entry: await saved, outcome: NoteCreateOutcome.savedLocalQueued);
     } catch (_) {
       if (identical(_busyFallbacks[scope], fallback)) {
         _busyFallbacks.remove(scope);
@@ -1008,10 +1022,11 @@ class ActiveNoteStore {
       // upload. If the local write failed too, the note is nowhere, and the
       // broken folder is the error the user must see — not the transient
       // busy lane — so entryOrRethrow() rethrows the local error with its
-      // original stack trace instead of S3OperationBusy.
+      // original stack trace instead of S3OperationBusy. A busy lane is not
+      // an outage, so the outcome is savedLocalQueued, not savedLocalOnly.
       final entry = localAttempt.entryOrRethrow();
       await _repairs.enqueueUpload(entry.id, folderKey: folderKey);
-      return (entry: entry, outcome: NoteCreateOutcome.savedLocalOnly);
+      return (entry: entry, outcome: NoteCreateOutcome.savedLocalQueued);
     } on ArgumentError {
       // The local copy already landed: report it rather than hiding a saved
       // note behind an error (a re-log would duplicate). Without one there

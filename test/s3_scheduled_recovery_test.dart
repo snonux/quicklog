@@ -351,7 +351,7 @@ void main() {
         'safe',
         now: DateTime(2026, 10, 1),
       );
-      expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+      expect(result.outcome, NoteCreateOutcome.savedLocalQueued);
       expect(await local.read(result.entry.id), 'safe');
       expect(await prefs.dualWritePendingUploads(), [result.entry.id]);
       final sources = await active.resolveBrowserSources();
@@ -474,7 +474,7 @@ void main() {
           final row = (await sources.list()).single;
           if (operation == 'create') {
             final result = await active.createNote('new dual', now: stamp);
-            expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+            expect(result.outcome, NoteCreateOutcome.savedLocalQueued);
           } else if (operation == 'edit') {
             await expectLater(sources.update(row, 'new dual'), throwsException);
           } else {

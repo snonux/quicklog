@@ -232,7 +232,7 @@ void main() {
 
           final result = await active.createNote('busy', now: now);
 
-          expect(result.outcome, NoteCreateOutcome.savedLocalOnly);
+          expect(result.outcome, NoteCreateOutcome.savedLocalQueued);
           expect(localText(), 'busy');
           expect(fakeS3.objects, isEmpty);
         });

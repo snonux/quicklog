@@ -253,6 +253,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static String? _outcomeMessage(NoteCreateOutcome outcome) =>
       switch (outcome) {
         NoteCreateOutcome.saved => null,
+        // The S3 lane was only busy: the upload follows shortly on its own,
+        // so this is a plain save. No message also lets a share auto-log
+        // return to the sharing app instead of staying in front.
+        NoteCreateOutcome.savedLocalQueued => null,
         NoteCreateOutcome.savedLocalOnly =>
           'S3 unavailable — the note was saved on this device.',
         NoteCreateOutcome.savedS3Only =>
