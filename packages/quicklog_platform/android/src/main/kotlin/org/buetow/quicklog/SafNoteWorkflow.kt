@@ -100,6 +100,8 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
             // old bytes kept after an edit that reported failure. Leave it in
             // place (never delete it here, it may be the only good copy) and do
             // not refuse operations, or one failed cleanup wedges the folder.
+            // delete() removes such backups before the note, so they cannot
+            // later pass for a lone backup and resurrect a deleted note.
             if (docs.any { it.name == name }) continue
             if (copies.size != 1) {
                 // Several backups and no note: restoring any one could pick the
@@ -261,7 +263,20 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
     fun delete(name: String) {
         requireName(name)
         listedNotes = null
-        val current = scan().firstOrNull { it.name == name } ?: return
+        val docs = scan()
+        val current = docs.firstOrNull { it.name == name } ?: return
+        // scan() tolerates stale backups next to their note, but once the
+        // note is gone a lone backup is restored as an interrupted edit.
+        // Remove every backup first; if one cannot go, keep the note so a
+        // deleted note is never resurrected with old content.
+        for (backup in docs.filter { backupPattern.matchEntire(it.name)?.groupValues?.get(1) == name }) {
+            val removed = try {
+                gateway.delete(backup)
+            } catch (e: Exception) {
+                throw IOException("Cannot delete the backup ${backup.name}; the note was kept.", e)
+            }
+            if (!removed) throw IOException("Cannot delete the backup ${backup.name}; the note was kept.")
+        }
         if (!gateway.delete(current)) throw IOException("Cannot delete the note.")
         listedNotes = null
     }

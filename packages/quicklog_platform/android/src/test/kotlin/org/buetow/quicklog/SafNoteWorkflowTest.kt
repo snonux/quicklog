@@ -260,6 +260,34 @@ class SafNoteWorkflowTest {
         }
     }
 
+    /** A stale backup must not resurrect a note the user deleted. */
+    @Test
+    fun deletingNoteAlsoRemovesItsStaleBackups() {
+        val provider = FakeGateway().apply { refuseBackupDelete = true }
+        provider.add(note, "original")
+        SafNoteWorkflow(provider).update(note, "new")
+        provider.refuseBackupDelete = false
+        SafNoteWorkflow(provider).delete(note)
+        assertEquals(emptyList<String>(), SafNoteWorkflow(provider).list())
+        assertTrue(provider.records.isEmpty())
+    }
+
+    /** If a stale backup cannot go, the note stays and the folder works. */
+    @Test
+    fun failedBackupDeleteDuringNoteDeleteKeepsNote() {
+        for (throwing in listOf(false, true)) {
+            val provider = FakeGateway().apply { refuseBackupDelete = true }
+            provider.add(note, "original")
+            SafNoteWorkflow(provider).update(note, "new")
+            provider.refuseBackupDelete = !throwing
+            provider.throwOnBackupDelete = throwing
+            expectIo { SafNoteWorkflow(provider).delete(note) }
+            val workflow = SafNoteWorkflow(provider)
+            assertEquals(listOf(note), workflow.list())
+            assertEquals("new", workflow.read(note))
+        }
+    }
+
     @Test
     fun failedStageWriteAndUnsupportedRenameNeverTouchOriginal() {
         val provider = FakeGateway()
