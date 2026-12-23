@@ -185,16 +185,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _touchedDuringShareLoad = true;
       }
       _warnShown = false;
-      setState(() {});
       return;
     }
+    // No setState: the character count listens to the controller itself,
+    // so a keystroke rebuilds that one Text instead of the whole screen.
     if (length > kMaxTextLength && !_warnShown) {
       _warnShown = true;
       _showLengthWarning(length);
     } else if (length <= kMaxTextLength) {
       _warnShown = false;
     }
-    setState(() {});
   }
 
   void _showLengthWarning(int length) {
@@ -219,7 +219,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _resetInput() {
     _controller.clear();
     _warnShown = false;
-    setState(() {});
   }
 
   Future<void> _logText() async {
@@ -415,7 +414,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final length = _controller.text.length;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Quicklog'),
@@ -492,7 +490,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: AlignmentDirectional.centerEnd,
-                          child: Text('$length chars', maxLines: 1),
+                          child: ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _controller,
+                            builder: (_, value, _) => Text(
+                              '${value.text.length} chars',
+                              maxLines: 1,
+                            ),
+                          ),
                         ),
                       ),
                     ],

@@ -59,6 +59,14 @@ class MemoryS3ObjectClient implements S3ObjectClient {
     return List<int>.from(data);
   }
 
+  /// Goes through [getObject], so subclasses that count or fail reads see
+  /// subtitle reads too.
+  @override
+  Future<List<int>> getObjectPrefix(String key, int maxBytes) async {
+    final data = await getObject(key);
+    return data.length <= maxBytes ? data : data.sublist(0, maxBytes);
+  }
+
   @override
   Future<void> deleteObject(String key) async {
     _maybeFail();

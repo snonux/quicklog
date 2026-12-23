@@ -11,6 +11,11 @@ import 's3_config.dart';
 abstract class S3ObjectClient {
   Future<void> putObject(String key, List<int> bytes, {String contentType});
   Future<List<int>> getObject(String key);
+
+  /// At most the first [maxBytes] bytes of [key] (fewer when the object is
+  /// shorter). Used for list subtitles, which only need the first line, so a
+  /// long note does not cost a full download per visible row.
+  Future<List<int>> getObjectPrefix(String key, int maxBytes);
   Future<void> deleteObject(String key);
 
   /// Object keys under [prefix] (caller filters further if needed).
@@ -155,6 +160,27 @@ class MinioS3ObjectClient implements S3ObjectClient {
       builder.add(chunk);
     }
     return builder.takeBytes();
+  }
+
+  @override
+  Future<List<int>> getObjectPrefix(String key, int maxBytes) async {
+    final MinioByteStream stream;
+    try {
+      stream = await _minio.getPartialObject(_bucket, key, 0, maxBytes);
+    } on MinioS3Error catch (error) {
+      // An empty object cannot satisfy a byte range (416). Anything else,
+      // e.g. a server that ignores Range, falls back to the full object.
+      if (isMissingObjectError(error)) rethrow;
+      final whole = await getObject(key);
+      return whole.length <= maxBytes ? whole : whole.sublist(0, maxBytes);
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      builder.add(chunk);
+      if (builder.length >= maxBytes) break;
+    }
+    final bytes = builder.takeBytes();
+    return bytes.length <= maxBytes ? bytes : bytes.sublist(0, maxBytes);
   }
 
   @override

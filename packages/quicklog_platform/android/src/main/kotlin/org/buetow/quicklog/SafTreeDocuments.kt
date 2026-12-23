@@ -95,7 +95,7 @@ internal class SafTreeDocuments(private val resolver: ContentResolver) {
             return metadata(created)
         }
 
-        override fun read(document: SafDocument): String {
+        private fun openNote(document: SafDocument): java.io.BufferedReader {
             val uri = documentUri(document.id)
             // A provider may keep the same document id after an external rename.
             // Check that a cached id still names the requested note without
@@ -103,8 +103,25 @@ internal class SafTreeDocuments(private val resolver: ContentResolver) {
             if (metadata(uri).name != document.name) throw FileNotFoundException("Note was renamed.")
             val input = resolver.openInputStream(uri)
                 ?: throw IOException("Cannot read the note.")
-            return input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            return input.bufferedReader(Charsets.UTF_8)
         }
+
+        override fun read(document: SafDocument): String =
+            openNote(document).use { it.readText() }
+
+        // List subtitles need only the first line: stop at the first '\n'
+        // (not readLine(), which also splits on '\r') instead of reading the
+        // whole note through the provider.
+        override fun readFirstLine(document: SafDocument): String =
+            openNote(document).use { reader ->
+                val line = StringBuilder()
+                while (true) {
+                    val c = reader.read()
+                    if (c < 0 || c == '\n'.code) break
+                    line.append(c.toChar())
+                }
+                line.toString()
+            }
 
         override fun write(document: SafDocument, text: String) {
             // Only newly created staging documents are written. Never open an

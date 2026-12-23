@@ -26,6 +26,9 @@ class _LeasedS3ObjectClient implements S3ObjectClient {
   @override
   Future<List<int>> getObject(String key) => _inner.getObject(key);
   @override
+  Future<List<int>> getObjectPrefix(String key, int maxBytes) =>
+      _inner.getObjectPrefix(key, maxBytes);
+  @override
   Future<void> putObject(
     String key,
     List<int> bytes, {
