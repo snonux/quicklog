@@ -179,8 +179,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _onTextChanged() {
     final length = _controller.text.length;
     if (_loadingShared) {
-      // resetInput at the end of auto-log also fires this; only non-empty
-      // text counts as the user taking over the field.
+      // A prefilled share also fires this; only non-empty text counts as
+      // the user taking over the field.
       if (_controller.text.trim().isNotEmpty) {
         _touchedDuringShareLoad = true;
       }
@@ -224,8 +224,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _logText() async {
     if (_loadingShared) _touchedDuringShareLoad = true;
     if (_logging) return;
-    setState(() => _logging = true);
     final text = _controller.text;
+    if (text.trim().isEmpty) {
+      // An accidental tap on an empty field would otherwise write an empty
+      // ql-*.md file (and upload it in the S3 modes).
+      _showInfo('Nothing to log', 'Type something first.');
+      return;
+    }
+    setState(() => _logging = true);
     try {
       // S3 (and local, in dual mode) failures are handled inside createNote,
       // so the note is saved on the first try and the submitted input can be
@@ -310,9 +316,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _controller.selection = TextSelection.collapsed(offset: s.length);
         },
         focus: () => _focusNode.requestFocus(),
-        resetInput: () {
-          if (mounted) _resetInput();
-        },
+        // An auto-logged share never goes through the text field, so
+        // whatever is in it is the user's own draft: keep it.
+        resetInput: () {},
         clearCache: clearHandled,
         logFn: (_, t) async {
           try {

@@ -44,6 +44,21 @@ void main() {
     expectCounterAtRowEndUnshrunk(tester, '5 chars');
   });
 
+  testWidgets('Log text on a blank field writes nothing', (tester) async {
+    final store = _CountingCreateStore(session);
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(session: session, activeStore: store)),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '  \n ');
+    await tester.tap(find.widgetWithText(FilledButton, 'Log text'));
+    await tester.pump();
+
+    expect(store.creates, 0);
+    expect(find.text('Type something first.'), findsOneWidget);
+  });
+
   testWidgets('Clear button empties the input', (tester) async {
     await tester.pumpWidget(MaterialApp(home: HomeScreen(session: session)));
     await tester.pumpAndSettle();
@@ -702,4 +717,20 @@ class _DelayedFailingActiveNoteStore extends ActiveNoteStore {
     entry: LogEntry(id: 'ql-260101-000000.md', timestamp: DateTime(2026, 1, 1)),
     outcome: NoteCreateOutcome.saved,
   ));
+}
+
+/// Counts [createNote] calls without touching storage.
+class _CountingCreateStore extends ActiveNoteStore {
+  _CountingCreateStore(S3SessionController session) : super(session: session);
+
+  int creates = 0;
+
+  @override
+  Future<NoteCreateResult> createNote(String text, {DateTime? now}) async {
+    creates++;
+    return (
+      entry: LogEntry(id: 'ql-260101-000000.md', timestamp: DateTime(2026)),
+      outcome: NoteCreateOutcome.saved,
+    );
+  }
 }

@@ -72,6 +72,23 @@ void main() {
     expect(cache.content, isNull);
   });
 
+  testWidgets('an auto-logged share keeps the draft in the field', (
+    tester,
+  ) async {
+    await pumpHome(tester);
+    await tester.enterText(find.byType(TextField), 'my draft');
+    await tester.pump();
+
+    cache.content = 'shared';
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    store.succeed(0);
+    await tester.pumpAndSettle();
+
+    expect(store.texts, ['shared']);
+    expect(find.text('my draft'), findsOneWidget);
+  });
+
   testWidgets('a share queued behind a save stays cached once disposed', (
     tester,
   ) async {

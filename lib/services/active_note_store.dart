@@ -184,6 +184,21 @@ class ActiveNoteStore {
   int _s3OnlyWritesPending = 0;
   final Map<_NoteScope, _BusyFallback> _busyFallbacks = {};
   int _noteIntentRevision = 0;
+
+  /// Epoch second of the last note [createNote] stamped itself, so two notes
+  /// saved within one second (a quick second Log tap, or a share auto-log
+  /// right after one) get distinct ids instead of overwriting each other.
+  int? _lastAutoStampSecond;
+
+  /// Now, or the second after the previous self-stamped note when that is
+  /// later. Ids have second precision, so this is what keeps them unique.
+  DateTime _nextAutoStamp() {
+    var second = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final last = _lastAutoStampSecond;
+    if (last != null && second <= last) second = last + 1;
+    _lastAutoStampSecond = second;
+    return DateTime.fromMillisecondsSinceEpoch(second * 1000);
+  }
   final Map<_NoteScope, int> _acknowledgedNoteRevisions = {};
 
   void _acknowledgeNote(String id, int revision, {required String folderKey}) {
@@ -811,12 +826,15 @@ class ActiveNoteStore {
   /// the note in the bucket on recovery. The one exception is an
   /// [ArgumentError] from S3: the same request would fail again on replay.
   ///
-  /// The same-second overwrite rule of [LocalNoteStore.create] applies in
-  /// every mode (the id only has second granularity). If both backends fail,
+  /// Ids only have second granularity. Without [now], each note is stamped
+  /// at least one second after the previous one this store stamped, so quick
+  /// successive saves never share an id. An explicit [now] is used as given,
+  /// and then the same-second overwrite rule of [LocalNoteStore.create]
+  /// applies in every mode. If both backends fail,
   /// the local error is rethrown with its original stack trace — the note is
   /// nowhere.
   Future<NoteCreateResult> createNote(String text, {DateTime? now}) async {
-    final stamp = now ?? DateTime.now();
+    final stamp = now ?? _nextAutoStamp();
     final revision = ++_noteIntentRevision;
     bindSessionProbe();
     final location = await _resolveLocalWithKey();
