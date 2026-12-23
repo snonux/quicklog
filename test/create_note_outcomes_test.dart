@@ -107,6 +107,21 @@ void main() {
       expect(session.isDegraded, isFalse);
     });
 
+    test('quick successive notes get distinct ids, none overwritten', () async {
+      final active = await storeFor(StorageMode.local);
+
+      final ids = <String>[];
+      for (final text in ['one', 'two', 'three']) {
+        ids.add((await active.createNote(text)).entry.id);
+      }
+
+      expect(ids.toSet(), hasLength(3));
+      final texts = [
+        for (final id in ids) File(p.join(tmp.path, id)).readAsStringSync(),
+      ];
+      expect(texts, ['one', 'two', 'three']);
+    });
+
     test('without credentials is not a fallback and arms nothing', () async {
       final active = await storeFor(StorageMode.local, credentials: false);
 

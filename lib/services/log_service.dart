@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:intl/intl.dart';
@@ -116,10 +117,12 @@ class LocalNoteStore implements NoteStore {
     if (await f.exists()) await f.delete();
   }
 
+  /// Reads only up to the first newline, so a long note costs one small read
+  /// per list row instead of loading the whole file.
   @override
   Future<String> firstLine(String id) async {
     try {
-      return firstLineOf(await read(id));
+      return await firstLineOfStream(_fileFor(id).openRead());
     } catch (_) {
       return '';
     }
@@ -149,6 +152,22 @@ class LocalNoteStore implements NoteStore {
   Future<void> update(String id, String text) async {
     await _fileFor(id).writeAsString(text);
   }
+}
+
+/// First line of UTF-8 [bytes], decoding only until the first `\n` and then
+/// cancelling the stream. Same result as `firstLineOf(utf8.decode(...))` for
+/// the bytes it reads; malformed UTF-8 before the newline throws.
+Future<String> firstLineOfStream(Stream<List<int>> bytes) async {
+  final line = StringBuffer();
+  await for (final chunk in bytes.transform(const Utf8Decoder())) {
+    final i = chunk.indexOf('\n');
+    if (i >= 0) {
+      line.write(chunk.substring(0, i));
+      return line.toString();
+    }
+    line.write(chunk);
+  }
+  return line.toString();
 }
 
 /// First line of [content], or the whole string when there is no newline.

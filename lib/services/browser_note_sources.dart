@@ -331,13 +331,26 @@ class BrowserNoteSources {
   Future<LocatedLogEntry> _includingLocalFile(LocatedLogEntry located) async {
     if (pendingRepairs == null || located.hasLocal) return located;
     if (parseLogEntryId(located.id) == null) return located;
-    if (!(await local.list()).any((entry) => entry.id == located.id)) {
-      return located;
-    }
+    if (!await _deviceFileListed(located.id)) return located;
     return LocatedLogEntry(
       entry: located.entry,
       location: NoteStorageLocation.both,
     );
+  }
+
+  /// Whether the device copy of [id] exists. A plain folder is asked about
+  /// the one file instead of being listed in full; an error counts as
+  /// absent, as an unreadable listing does in [LocalNoteStore.list].
+  Future<bool> _deviceFileListed(String id) async {
+    final store = local;
+    if (store is LocalNoteStore) {
+      try {
+        return await File(p.join(store.directory, id)).exists();
+      } on FileSystemException {
+        return false;
+      }
+    }
+    return (await store.list()).any((entry) => entry.id == id);
   }
 
   Future<DualWriteS3Pending?> _recordUpdate(
@@ -523,6 +536,14 @@ class BrowserNoteSources {
   Future<List<LocatedLogEntry>> list() async {
     s3ListFailed = false;
     localListFailed = false;
+    final remote = s3;
+    // Start the bucket LIST alongside the folder listing instead of after
+    // it: the two are independent, and the network round trip dominates.
+    final Future<List<LogEntry>>? remoteListing =
+        mergeWhenS3Preferred && remote != null ? remote.list() : null;
+    // Its error is handled below; until then it must not count as unhandled
+    // if the local listing throws first.
+    remoteListing?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     List<LogEntry> localEntries;
     try {
       localEntries = await local.list();
@@ -540,10 +561,9 @@ class BrowserNoteSources {
       ];
     }
     List<LogEntry> s3Entries = const [];
-    final remote = s3;
-    if (remote != null) {
+    if (remoteListing != null) {
       try {
-        s3Entries = await remote.list();
+        s3Entries = await remoteListing;
       } catch (_) {
         if (localListFailed) rethrow;
         // Degrade hook (if any) already ran inside S3NoteStore; keep local

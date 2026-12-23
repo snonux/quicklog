@@ -461,6 +461,41 @@ void main() {
       expect(s3.gets[older], olderBefore);
     });
 
+    testWidgets('viewing a note without editing does not re-list', (
+      tester,
+    ) async {
+      await start(tester);
+      // Tap the row itself (its timestamp), not an action button.
+      await tapAndSettle(tester, find.text('2026-09-02 10:00:00'));
+      expect(find.text('beta'), findsOneWidget);
+      final newerBefore = s3.gets[newer]!; // Includes the viewer's read.
+      final olderBefore = s3.gets[older]!;
+
+      await tester.pageBack();
+      await pumpWithIo(tester);
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(find.text('S3 · beta'), findsOneWidget);
+      expect(s3.gets[newer], newerBefore);
+      expect(s3.gets[older], olderBefore);
+    });
+
+    testWidgets('a save from the viewer re-lists on the way back', (
+      tester,
+    ) async {
+      await start(tester);
+      await tapAndSettle(tester, find.text('2026-09-02 10:00:00'));
+      await tapAndSettle(tester, find.byTooltip('Edit entry'));
+      await saveEdit(tester, 'beta from viewer');
+      expect(find.text('beta from viewer'), findsOneWidget);
+
+      await tester.pageBack();
+      await pumpWithIo(tester, rounds: 30);
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(find.text('S3 · beta from viewer'), findsOneWidget);
+    });
+
     testWidgets('a save that wrote one backend and failed re-reads the row', (
       tester,
     ) async {

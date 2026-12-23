@@ -252,6 +252,7 @@ Future<DrainSummary> drainQuicklogObjects({
       continue;
     }
 
+    File? tmp;
     try {
       // Re-check immediately before write so a racing local create still skips
       // unless --force (no unconditional delete of collisions).
@@ -261,16 +262,15 @@ Future<DrainSummary> drainQuicklogObjects({
       }
 
       final bytes = await client.getObject(key);
-      final tmp = File(
+      final staged = tmp = File(
         p.join(
           destDir.path,
           '.$basename.tmp.${DateTime.now().microsecondsSinceEpoch}',
         ),
       );
-      await tmp.writeAsBytes(Uint8List.fromList(bytes), flush: true);
-      final written = await tmp.length();
+      await staged.writeAsBytes(Uint8List.fromList(bytes), flush: true);
+      final written = await staged.length();
       if (written != bytes.length) {
-        await tmp.delete();
         throw StateError(
           'size mismatch for $key: wrote $written, expected ${bytes.length}',
         );
@@ -278,12 +278,14 @@ Future<DrainSummary> drainQuicklogObjects({
       // Final collision check immediately before publish — a peer (e.g.
       // Syncthing) may have created the file during GET.
       if (await target.exists() && !force) {
-        await tmp.delete();
+        await staged.delete();
+        tmp = null;
         skipped++;
         continue;
       }
       // On Linux, rename over an existing file is atomic; do not delete first.
-      await tmp.rename(target.path);
+      await staged.rename(target.path);
+      tmp = null;
       fetched++;
 
       try {
@@ -296,6 +298,13 @@ Future<DrainSummary> drainQuicklogObjects({
     } catch (e) {
       failed++;
       onError?.call('drain failed for $key: $e');
+      // A failed or short write must not leave its hidden staging file
+      // behind in the notes folder.
+      try {
+        await tmp?.delete();
+      } on FileSystemException {
+        // Already gone, or never created.
+      }
     }
   }
 

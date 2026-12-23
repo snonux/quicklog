@@ -41,6 +41,12 @@ void main() {
     expect(summary.failed, 1);
     expect(summary.deleted, 0);
     expect(client.objects.containsKey(id), isTrue);
+    // The staged download is cleaned up, not left as a hidden .tmp file.
+    final leftovers = dest
+        .listSync()
+        .map((e) => p.basename(e.path))
+        .where((name) => name.contains('.tmp.'));
+    expect(leftovers, isEmpty);
   });
 
   test('skips existing local file unless --force', () async {

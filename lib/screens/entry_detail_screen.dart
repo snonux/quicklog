@@ -13,10 +13,20 @@ import 'entry_tile.dart';
 /// on top of it, and the viewer re-reads afterwards so what is on screen
 /// matches what is stored.
 class EntryDetailScreen extends StatefulWidget {
-  const EntryDetailScreen({super.key, required this.handle, this.location});
+  const EntryDetailScreen({
+    super.key,
+    required this.handle,
+    this.location,
+    this.onEdited,
+  });
 
   final EntryHandle handle;
   final NoteStorageLocation? location;
+
+  /// Called when the editor opened from here may have written storage (a
+  /// save, or an attempt that may have landed), so the caller knows to
+  /// reload once the viewer closes. Not called for a plain read.
+  final VoidCallback? onEdited;
 
   @override
   State<EntryDetailScreen> createState() => _EntryDetailScreenState();
@@ -44,7 +54,9 @@ class _EntryDetailScreenState extends State<EntryDetailScreen> {
     // true: saved. false: discarded, or a save was attempted and may have
     // written storage. null: no save was attempted, so the text shown is
     // still current.
-    if (saved != null && mounted) _reload();
+    if (saved == null) return;
+    widget.onEdited?.call();
+    if (mounted) _reload();
   }
 
   Future<void> _requestDelete() async {

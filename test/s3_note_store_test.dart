@@ -115,6 +115,33 @@ void main() {
     });
   });
 
+  group('S3NoteStore.firstLine ranged read', () {
+    test('downloads only the head of a long note', () async {
+      final counting = _PrefixRecordingClient();
+      final s = S3NoteStore(counting);
+      await counting.putText('ql-260908-102230.md', 'head\n${'x' * 100000}');
+
+      expect(await s.firstLine('ql-260908-102230.md'), 'head');
+      expect(counting.prefixRequests, [S3NoteStore.firstLinePrefixBytes]);
+      expect(counting.fullGets, 0);
+    });
+
+    test('a character cut by the byte range is dropped, not fatal', () async {
+      // 4095 ASCII bytes, then a 3-byte euro sign straddling the limit.
+      final text = '${'a' * (S3NoteStore.firstLinePrefixBytes - 1)}€tail';
+      await client.putText('ql-260908-102230.md', text);
+      expect(
+        await store.firstLine('ql-260908-102230.md'),
+        'a' * (S3NoteStore.firstLinePrefixBytes - 1),
+      );
+    });
+
+    test('an empty note has an empty subtitle', () async {
+      await client.putText('ql-260908-102230.md', '');
+      expect(await store.firstLine('ql-260908-102230.md'), '');
+    });
+  });
+
   group('failure → session degrade', () {
     late PreferencesService prefs;
     late S3SessionController session;
@@ -280,4 +307,27 @@ void main() {
       expect(isMissingObjectError(Exception('HTTP 404')), isFalse);
     });
   });
+}
+
+class _PrefixRecordingClient extends MemoryS3ObjectClient {
+  final List<int> prefixRequests = [];
+  int fullGets = 0;
+  bool _inPrefix = false;
+
+  @override
+  Future<List<int>> getObjectPrefix(String key, int maxBytes) async {
+    prefixRequests.add(maxBytes);
+    _inPrefix = true;
+    try {
+      return await super.getObjectPrefix(key, maxBytes);
+    } finally {
+      _inPrefix = false;
+    }
+  }
+
+  @override
+  Future<List<int>> getObject(String key) {
+    if (!_inPrefix) fullGets++;
+    return super.getObject(key);
+  }
 }

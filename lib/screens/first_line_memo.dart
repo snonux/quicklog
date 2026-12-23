@@ -36,6 +36,15 @@ class FirstLineMemo {
     LocatedLogEntry located,
     NoteStore store, {
     required int generation,
+  }) => firstLineFrom(located, () => store, generation: generation);
+
+  /// [firstLine] with the store looked up only when a read is needed. The
+  /// browser calls this on every row rebuild, and choosing the store can
+  /// touch the filesystem, so a cached row skips that work entirely.
+  Future<String> firstLineFrom(
+    LocatedLogEntry located,
+    NoteStore Function() store, {
+    required int generation,
   }) {
     if (generation != _generation) {
       _lines.clear();
@@ -44,7 +53,7 @@ class FirstLineMemo {
     }
     final key = (located.id, located.location);
     return _lines.putIfAbsent(key, () {
-      final future = store.firstLine(located.id);
+      final future = store().firstLine(located.id);
       unawaited(
         future.then<void>(
           (line) {

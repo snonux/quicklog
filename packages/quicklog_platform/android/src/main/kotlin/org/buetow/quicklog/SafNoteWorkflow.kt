@@ -19,6 +19,8 @@ internal interface SafDocumentGateway {
     fun list(): List<SafDocument>
     fun create(name: String): SafDocument
     fun read(document: SafDocument): String
+    /** Text up to the first newline. Providers can override it to stop reading early. */
+    fun readFirstLine(document: SafDocument): String = read(document).substringBefore('\n')
     fun write(document: SafDocument, text: String)
     fun rename(document: SafDocument, name: String): SafDocument?
     fun delete(document: SafDocument): Boolean
@@ -154,13 +156,13 @@ internal class SafNoteWorkflow(private val gateway: SafDocumentGateway) {
         val cached = listedNotes?.get(name)
         if (cached != null) {
             try {
-                return gateway.read(cached).substringBefore('\n')
+                return gateway.readFirstLine(cached)
             } catch (_: IOException) {
                 listedNotes = null
             }
         }
         val current = scan().firstOrNull { it.name == name } ?: throw NoteMissingException()
-        return gateway.read(current).substringBefore('\n')
+        return gateway.readFirstLine(current)
     }
 
     private fun stage(name: String, text: String): SafDocument {

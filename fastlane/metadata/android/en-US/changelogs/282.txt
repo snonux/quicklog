@@ -1,0 +1,5 @@
+* Faster entry list: local and S3 notes are listed together, and subtitles read only each note's first line.
+* Viewing a note no longer reloads the whole list.
+* Notes saved within the same second no longer overwrite each other.
+* Tapping Log text on an empty field no longer saves an empty note.
+* An auto-logged share no longer clears the text you were typing.

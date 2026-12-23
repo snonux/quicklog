@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -198,6 +199,35 @@ void main() {
     test('firstLine returns the first line only', () async {
       final entry = await store.create('head\ntail');
       expect(await store.firstLine(entry.id), 'head');
+    });
+
+    test('firstLine of a large note matches the full-read result', () async {
+      final entry = await store.create('héad line\n${'x' * 500000}');
+      expect(await store.firstLine(entry.id), 'héad line');
+    });
+
+    test('firstLine without a newline is the whole note', () async {
+      final entry = await store.create('only line');
+      expect(await store.firstLine(entry.id), 'only line');
+      final empty = await store.create('', now: DateTime(2026, 1, 1));
+      expect(await store.firstLine(empty.id), '');
+    });
+
+    test('firstLineOfStream joins chunks split inside a character', () async {
+      final bytes = utf8.encode('aé€b\nrest');
+      // Every byte its own chunk, so multi-byte characters span chunks.
+      final chunks = Stream.fromIterable([
+        for (final b in bytes) [b],
+      ]);
+      expect(await firstLineOfStream(chunks), 'aé€b');
+    });
+
+    test('firstLineOfStream keeps a carriage return, like firstLineOf', () async {
+      final text = 'win\r\nnext';
+      expect(
+        await firstLineOfStream(Stream.value(utf8.encode(text))),
+        firstLineOf(text),
+      );
     });
 
     test('firstLine returns empty string for unreadable files', () async {

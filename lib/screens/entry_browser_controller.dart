@@ -182,9 +182,10 @@ class EntryBrowserController extends ChangeNotifier {
   }
 
   Future<String> firstLineFor(LocatedLogEntry located) {
-    return _firstLines.firstLine(
+    final sources = _sources!;
+    return _firstLines.firstLineFrom(
       located,
-      _sources!.storeFor(located),
+      () => sources.storeFor(located),
       generation: _loadGeneration,
     );
   }
@@ -237,24 +238,28 @@ class EntryBrowserController extends ChangeNotifier {
   /// A successful delete refreshes the list once. A failed delete follows
   /// [_delete]: a both-location row is re-listed, a single-location row is
   /// re-read (which also shows an edit made in the viewer before the delete
-  /// failed). Any other return refreshes as well: the viewer can edit in
-  /// place, and a new load is simpler than plumbing an "edited" flag.
+  /// failed). Otherwise the list is refreshed only when the viewer's editor
+  /// may have written storage: just reading a note leaves the listing and
+  /// every subtitle as they were, so it costs no re-list (in S3 modes a LIST
+  /// and a GET per visible row).
   Future<void> open(BuildContext context, LocatedLogEntry located) async {
     final sources = _sources;
     if (sources == null) return;
     final store = sources.entryStore(located);
+    var edited = false;
     final deleteRequested = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => EntryDetailScreen(
           handle: store,
           location: showLocation ? located.location : null,
+          onEdited: () => edited = true,
         ),
       ),
     );
     if (!context.mounted) return;
     if (deleteRequested == true) {
       await _delete(context, located);
-    } else {
+    } else if (edited) {
       refresh();
     }
   }

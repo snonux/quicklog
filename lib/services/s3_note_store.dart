@@ -131,8 +131,10 @@ class S3NoteStore implements NoteStore {
     // even transport errors here only yield an empty subtitle.
     try {
       if (parseLogEntryId(id) == null) return '';
-      final bytes = await client.getObject(id);
-      return firstLineOf(utf8.decode(bytes));
+      // A ranged GET: the subtitle is one ellipsised line, so the head of
+      // the object is enough even when the first line is longer than it.
+      final bytes = await client.getObjectPrefix(id, firstLinePrefixBytes);
+      return firstLineOf(_decodePrefix(bytes));
     } catch (_) {
       return '';
     }
@@ -141,6 +143,22 @@ class S3NoteStore implements NoteStore {
   @override
   Future<String> preview(String id, {int maxChars = 200}) async {
     return previewOf(await read(id), maxChars: maxChars);
+  }
+
+  /// How much of an object [firstLine] downloads.
+  static const int firstLinePrefixBytes = 4096;
+
+  /// UTF-8 text of an object's head. A multi-byte character cut by the byte
+  /// range is dropped rather than reported as malformed; malformed bytes
+  /// before it still throw, as a full decode would.
+  static String _decodePrefix(List<int> bytes) {
+    final out = StringBuffer();
+    final sink = const Utf8Decoder().startChunkedConversion(
+      StringConversionSink.fromStringSink(out),
+    );
+    // Not closed on purpose: close() would report the cut character.
+    sink.add(bytes);
+    return out.toString();
   }
 
   /// Cheap connectivity check for [S3SessionController.retryS3].

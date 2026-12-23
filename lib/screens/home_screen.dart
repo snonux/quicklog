@@ -179,22 +179,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _onTextChanged() {
     final length = _controller.text.length;
     if (_loadingShared) {
-      // resetInput at the end of auto-log also fires this; only non-empty
-      // text counts as the user taking over the field.
+      // A prefilled share also fires this; only non-empty text counts as
+      // the user taking over the field.
       if (_controller.text.trim().isNotEmpty) {
         _touchedDuringShareLoad = true;
       }
       _warnShown = false;
-      setState(() {});
       return;
     }
+    // No setState: the character count listens to the controller itself,
+    // so a keystroke rebuilds that one Text instead of the whole screen.
     if (length > kMaxTextLength && !_warnShown) {
       _warnShown = true;
       _showLengthWarning(length);
     } else if (length <= kMaxTextLength) {
       _warnShown = false;
     }
-    setState(() {});
   }
 
   void _showLengthWarning(int length) {
@@ -219,14 +219,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _resetInput() {
     _controller.clear();
     _warnShown = false;
-    setState(() {});
   }
 
   Future<void> _logText() async {
     if (_loadingShared) _touchedDuringShareLoad = true;
     if (_logging) return;
-    setState(() => _logging = true);
     final text = _controller.text;
+    if (text.trim().isEmpty) {
+      // An accidental tap on an empty field would otherwise write an empty
+      // ql-*.md file (and upload it in the S3 modes).
+      _showInfo('Nothing to log', 'Type something first.');
+      return;
+    }
+    setState(() => _logging = true);
     try {
       // S3 (and local, in dual mode) failures are handled inside createNote,
       // so the note is saved on the first try and the submitted input can be
@@ -311,9 +316,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _controller.selection = TextSelection.collapsed(offset: s.length);
         },
         focus: () => _focusNode.requestFocus(),
-        resetInput: () {
-          if (mounted) _resetInput();
-        },
+        // An auto-logged share never goes through the text field, so
+        // whatever is in it is the user's own draft: keep it.
+        resetInput: () {},
         clearCache: clearHandled,
         logFn: (_, t) async {
           try {
@@ -415,7 +420,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final length = _controller.text.length;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Quicklog'),
@@ -492,7 +496,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: AlignmentDirectional.centerEnd,
-                          child: Text('$length chars', maxLines: 1),
+                          child: ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: _controller,
+                            builder: (_, value, _) => Text(
+                              '${value.text.length} chars',
+                              maxLines: 1,
+                            ),
+                          ),
                         ),
                       ),
                     ],
