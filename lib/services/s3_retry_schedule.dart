@@ -35,17 +35,22 @@ class S3RetrySchedule {
       '${(minute ~/ 60).toString().padLeft(2, '0')}:'
       '${(minute % 60).toString().padLeft(2, '0')}';
 
-  /// The next future slot, constructed by calendar day so DST cannot drift
-  /// tomorrow's selected clock time by an hour.
+  /// The earliest slot after [now], constructed by calendar day so DST cannot
+  /// drift tomorrow's selected clock time by an hour.
+  ///
+  /// Slots are ordered as real instants because clock order is not enough: when
+  /// the clock springs forward, Dart moves a skipped 03:45 to 04:45, behind a
+  /// valid 04:00. A skipped 23:30 can even move past midnight, which is why
+  /// yesterday's slots are considered too.
   DateTime? nextAfter(DateTime now) {
     if (!enabled) return null;
     DateTime at(int day, int minute) => now.isUtc
         ? DateTime.utc(now.year, now.month, day, minute ~/ 60, minute % 60)
         : DateTime(now.year, now.month, day, minute ~/ 60, minute % 60);
-    for (final minute in minutes) {
-      final candidate = at(now.day, minute);
-      if (candidate.isAfter(now)) return candidate;
-    }
-    return at(now.day + 1, minutes.first);
+    final slots = [
+      for (final day in [now.day - 1, now.day, now.day + 1])
+        for (final minute in minutes) at(day, minute),
+    ]..sort();
+    return slots.firstWhere((slot) => slot.isAfter(now));
   }
 }
